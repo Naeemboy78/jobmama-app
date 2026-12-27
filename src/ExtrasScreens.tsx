@@ -2,21 +2,24 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   KeyboardAvoidingView,
   Linking,
   Modal,
+  PermissionsAndroid,
   Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   Share,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { WebView } from 'react-native-webview';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import {
   Activity,
   Award,
@@ -40,36 +43,49 @@ import {
   VolumeX,
   X,
 } from 'lucide-react-native';
-import { API_URL, apiFetch, bnNum } from './api';
+import { API_URL, WEB_URL, apiFetch, bnNum } from './api';
+import { pdfJsReaderHtml } from './mediaHtml';
 import { tr, type AppTheme, type Lang } from './theme';
 
-/* ───────────────────────── 1. NEWSPAPER LIBRARY ───────────────────────── */
+/* ───────────────────────── 1. NEWSPAPER LIBRARY (PDF.js High-DPI Pinch Zoom) ───────────────────────── */
 
 type EditionItem = {
   id: string | number;
+  title?: string;
   newspaper_name?: string;
   newspaper_name_bn?: string;
+  sourceName?: string;
   source_name?: string;
-  source_url?: string;
-  pdf_url?: string;
-  file_url?: string;
+  publicationDate?: string;
   edition_date?: string;
-  title?: string;
+  edition?: string;
+  language?: string;
   category?: string;
+  pdfUrl?: string | null;
+  pdf_url?: string | null;
+  file_url?: string | null;
+  originalUrl?: string | null;
+  originalPostUrl?: string | null;
+  source_url?: string | null;
+  logoUrl?: string | null;
+  thumbnailUrl?: string | null;
+  pageCount?: number | null;
+  fileSizeBytes?: number | null;
 };
 
 export function NewspapersScreen({ token, theme, lang }: { token: string; theme: AppTheme; lang: Lang }) {
   const insets = useSafeAreaInsets();
+  const topPad = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 6 : 12);
+
   const [editions, setEditions] = useState<EditionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [readerUrl, setReaderUrl] = useState<string | null>(null);
-  const [readerTitle, setReaderTitle] = useState('');
+  const [readerItem, setReaderItem] = useState<{ title: string; pdfUrl: string; isPdf: boolean } | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const res = await apiFetch<{ editions?: EditionItem[]; items?: EditionItem[] }>('/newspaper/editions', token);
-      const list = Array.isArray(res.editions) ? res.editions : Array.isArray(res.items) ? res.items : [];
+      const res = await apiFetch<{ items?: EditionItem[]; editions?: EditionItem[] }>('/newspaper/editions', token);
+      const list = Array.isArray(res.items) ? res.items : Array.isArray(res.editions) ? res.editions : [];
       setEditions(list);
     } catch {
       setEditions([]);
@@ -83,11 +99,14 @@ export function NewspapersScreen({ token, theme, lang }: { token: string; theme:
     void load();
   }, [load]);
 
-  const resolveReaderUrl = (ed: EditionItem) => {
-    const raw = ed.pdf_url || ed.file_url || ed.source_url || '';
-    if (!raw) return '';
-    if (raw.startsWith('/')) return `${API_URL}${raw}`;
-    return raw;
+  const resolvePdfOrLink = (ed: EditionItem) => {
+    const pdfRaw = ed.pdfUrl || ed.pdf_url || ed.file_url || '';
+    if (pdfRaw) {
+      const full = pdfRaw.startsWith('/') ? `${API_URL}${pdfRaw}` : pdfRaw;
+      return { url: full, isPdf: true };
+    }
+    const ext = ed.originalUrl || ed.originalPostUrl || ed.source_url || '';
+    return { url: ext, isPdf: ext.toLowerCase().endsWith('.pdf') };
   };
 
   return (
@@ -107,14 +126,14 @@ export function NewspapersScreen({ token, theme, lang }: { token: string; theme:
         <View style={styles.bannerCard}>
           <View style={styles.bannerIconRow}>
             <Newspaper size={18} color="#A5F3FC" />
-            <Text style={styles.bannerTag}>{tr(lang, 'দৈনিক পত্রিকা আর্কাইভ', 'Daily Newspaper Library')}</Text>
+            <Text style={styles.bannerTag}>{tr(lang, 'দৈনিক পত্রিকা লাইব্রেরি', 'Daily Newspaper Library')}</Text>
           </View>
           <Text style={styles.bannerTitle}>{tr(lang, 'আজকের সব জাতীয় দৈনিক পত্রিকা', "Today's National Newspapers")}</Text>
           <Text style={styles.bannerSub}>
             {tr(
               lang,
-              'প্রথম আলো, ডেইলি স্টারসহ সব পত্রিকা দুই আঙুলে জুম করে পরিষ্কারভাবে পড়ুন।',
-              'Pinch to zoom and read high-clarity daily editions.'
+              'হাত দিয়ে জুম করলেও ফাটবে না — পাতা বাই পাতা এইচডি কোয়ালিটিতে পড়ুন।',
+              'Crystal-clear HD PDF reader with pinch-to-zoom and page controls.'
             )}
           </Text>
         </View>
@@ -125,50 +144,53 @@ export function NewspapersScreen({ token, theme, lang }: { token: string; theme:
           <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <Newspaper size={28} color={theme.textMuted} />
             <Text style={{ color: theme.textMuted, marginTop: 8, fontWeight: '600' }}>
-              {tr(lang, 'আজকের পত্রিকা এখনো যুক্ত হয়নি।', 'No newspaper editions available right now.')}
+              {tr(lang, 'কোনো পত্রিকা পাওয়া যায়নি। নিচে টেনে রিফ্রেশ করুন।', 'No newspaper editions found. Pull to refresh.')}
             </Text>
           </View>
         ) : (
           editions.map((ed, idx) => {
-            const name = ed.newspaper_name_bn || ed.newspaper_name || ed.source_name || ed.title || 'Newspaper';
-            const target = resolveReaderUrl(ed);
-            const viewerHref =
-              target.toLowerCase().endsWith('.pdf') || target.includes('/document-file')
-                ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(target)}`
-                : target;
+            const name = ed.title || ed.newspaper_name_bn || ed.newspaper_name || ed.sourceName || 'Newspaper';
+            const pubDate = ed.publicationDate || ed.edition_date || '';
+            const logo = ed.logoUrl ? (ed.logoUrl.startsWith('/') ? `${WEB_URL}${ed.logoUrl}` : ed.logoUrl) : null;
+            const resolved = resolvePdfOrLink(ed);
+            const mb = ed.fileSizeBytes ? `${(ed.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB` : '';
+
             return (
               <View key={`${ed.id}-${idx}`} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                   <View style={[styles.iconSquare, { backgroundColor: theme.skyBg }]}>
-                    <Newspaper size={20} color={theme.sky} />
+                    {logo ? (
+                      <Image source={{ uri: logo }} style={{ width: 32, height: 32, borderRadius: 6 }} resizeMode="contain" />
+                    ) : (
+                      <Newspaper size={20} color={theme.sky} />
+                    )}
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.cardTitle, { color: theme.text }]}>{name}</Text>
                     <Text style={[styles.cardMeta, { color: theme.textMuted }]}>
-                      {ed.edition_date || tr(lang, 'আজকের সংস্করণ', "Today's Edition")}
-                      {ed.category ? ` · ${ed.category}` : ''}
+                      {[pubDate, ed.edition, ed.pageCount ? `${bnNum(ed.pageCount, lang)} পাতা` : '', mb]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </Text>
                   </View>
                 </View>
-                {Boolean(target) && (
+
+                {Boolean(resolved.url) && (
                   <View style={styles.rowBtns}>
                     <Pressable
-                      onPress={() => {
-                        setReaderTitle(name);
-                        setReaderUrl(viewerHref);
-                      }}
+                      onPress={() => setReaderItem({ title: name, pdfUrl: resolved.url, isPdf: resolved.isPdf })}
                       style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
                     >
                       <BookOpen size={15} color="#FFFFFF" />
-                      <Text style={styles.primaryBtnText}>{tr(lang, 'পত্রিকা পড়ুন', 'Read Paper')}</Text>
+                      <Text style={styles.primaryBtnText}>{tr(lang, 'এইচডি পত্রিকা পড়ুন', 'Read HD Paper')}</Text>
                     </Pressable>
                     <Pressable
-                      onPress={() => void Linking.openURL(target)}
-                      style={[styles.outlineBtn, { borderColor: theme.border, backgroundColor: theme.cardAlt }]}
+                      onPress={() => void Linking.openURL(resolved.url)}
+                      style={[styles.outlineBtn, { borderColor: theme.border, backgroundColor: theme.cardAlt, flex: 0.55 }]}
                     >
                       <ExternalLink size={14} color={theme.textSub} />
                       <Text style={[styles.outlineBtnText, { color: theme.textSub }]}>
-                        {tr(lang, 'মূল ফাইল', 'Direct')}
+                        {tr(lang, 'ডাউনলোড', 'Open')}
                       </Text>
                     </Pressable>
                   </View>
@@ -179,26 +201,44 @@ export function NewspapersScreen({ token, theme, lang }: { token: string; theme:
         )}
       </ScrollView>
 
-      <Modal visible={Boolean(readerUrl)} animationType="slide" onRequestClose={() => setReaderUrl(null)}>
-        <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: Math.max(insets.top, 28) }}>
-          <View style={[styles.modalHeader, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]} numberOfLines={1}>
-              {readerTitle}
+      <Modal visible={Boolean(readerItem)} animationType="slide" onRequestClose={() => setReaderItem(null)}>
+        <View style={{ flex: 1, backgroundColor: '#0F172A', paddingTop: topPad }}>
+          <View style={[styles.modalHeader, { backgroundColor: '#0F172A', borderBottomColor: '#1E293B' }]}>
+            <Text style={[styles.modalTitle, { color: '#FFFFFF' }]} numberOfLines={1}>
+              {readerItem?.title}
             </Text>
-            <Pressable
-              onPress={() => setReaderUrl(null)}
-              style={[styles.closeChip, { backgroundColor: theme.chipBg }]}
-            >
-              <X size={16} color={theme.text} />
-              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>
-                {tr(lang, 'ফিরে যান', 'Back')}
-              </Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {readerItem && (
+                <Pressable
+                  onPress={() => void Linking.openURL(readerItem.pdfUrl)}
+                  style={[styles.closeChip, { backgroundColor: '#1E293B' }]}
+                >
+                  <ExternalLink size={14} color="#38BDF8" />
+                </Pressable>
+              )}
+              <Pressable
+                onPress={() => setReaderItem(null)}
+                style={[styles.closeChip, { backgroundColor: '#1E293B' }]}
+              >
+                <X size={16} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>
+                  {tr(lang, 'ফিরে যান', 'Back')}
+                </Text>
+              </Pressable>
+            </View>
           </View>
-          {readerUrl && (
+          {readerItem && (
             <WebView
-              source={{ uri: readerUrl }}
-              style={{ flex: 1 }}
+              originWhitelist={['*']}
+              source={
+                readerItem.isPdf
+                  ? {
+                      baseUrl: 'https://jobmama.pages.dev',
+                      html: pdfJsReaderHtml(readerItem.pdfUrl, readerItem.title),
+                    }
+                  : { uri: readerItem.pdfUrl }
+              }
+              style={{ flex: 1, backgroundColor: '#0F172A' }}
               scalesPageToFit
               builtInZoomControls
               displayZoomControls={false}
@@ -230,11 +270,17 @@ export function CalendarScreen({ token, theme, lang }: { token: string; theme: A
     setLoading(true);
     try {
       const [cal, fol] = await Promise.all([
-        apiFetch<{ exams?: ExamEvent[]; events?: ExamEvent[] }>('/exam-calendar', token),
+        apiFetch<{ events?: ExamEvent[]; exams?: ExamEvent[] }>('/exam-calendar', token),
         apiFetch<{ examIds?: string[]; follows?: string[] }>('/me/exam-follows', token).catch(() => ({ examIds: [] })),
       ]);
-      setEvents(Array.isArray(cal.exams) ? cal.exams : Array.isArray((cal as any).events) ? (cal as any).events : []);
-      setFollows(Array.isArray(fol.examIds) ? fol.examIds : Array.isArray((fol as any).follows) ? (fol as any).follows : []);
+      setEvents(Array.isArray(cal.events) ? cal.events : Array.isArray(cal.exams) ? cal.exams : []);
+      setFollows(
+        Array.isArray(fol.examIds)
+          ? fol.examIds
+          : Array.isArray((fol as any).follows)
+            ? (fol as any).follows
+            : []
+      );
     } catch {
       setEvents([]);
     } finally {
@@ -314,20 +360,40 @@ export function CalendarScreen({ token, theme, lang }: { token: string; theme: A
   );
 }
 
-/* ───────────────────────── 3. DAILY QUIZ, TOPIC QUIZ, CA & LEADERBOARD ───────────────────────── */
+/* ───────────────────────── 3. PRACTICE, MODEL TEST (16 EXAMS), DAILY QUIZ, CA & LEADERBOARD ───────────────────────── */
 
 export function QuizScreen({
   token,
   userName,
   theme,
   lang,
+  presetExamId,
+  presetNodeId,
+  presetTopicTitle,
 }: {
   token: string;
   userName: string;
   theme: AppTheme;
   lang: Lang;
+  presetExamId?: string;
+  presetNodeId?: string;
+  presetTopicTitle?: string;
 }) {
-  const [subTab, setSubTab] = useState<'daily' | 'topic' | 'ca' | 'leaderboard'>('daily');
+  const [subTab, setSubTab] = useState<'practice' | 'daily' | 'ca' | 'leaderboard'>('practice');
+
+  // 16-Exam Practice & Model Test (`/academy/quiz` + `/academy/quiz/count`)
+  const [catalogExams, setCatalogExams] = useState<{ exam_id: string; name_bn: string; name_en: string }[]>([]);
+  const [examId, setExamId] = useState(presetExamId || 'exam_bcs');
+  const [nodeId, setNodeId] = useState(presetNodeId || '');
+  const [topicTitle, setTopicTitle] = useState(presetTopicTitle || '');
+  const [format, setFormat] = useState<'practice' | 'test'>('practice');
+  const [qCount, setQCount] = useState(10);
+  const [penalty, setPenalty] = useState<0 | 0.25 | 0.5>(0);
+  const [availableCount, setAvailableCount] = useState<number | null>(null);
+  const [attemptSession, setAttemptSession] = useState<any>(null);
+  const [topicAns, setTopicAns] = useState<Record<number, number>>({});
+  const [topicBusy, setTopicBusy] = useState(false);
+  const [topicSubmitting, setTopicSubmitting] = useState(false);
 
   // Live Daily Quiz (`/engagement/daily-quiz`)
   const [daily, setDaily] = useState<any>(null);
@@ -336,25 +402,59 @@ export function QuizScreen({
   const [dailyLoading, setDailyLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  // Leaderboard (`/engagement/daily-quiz/leaderboard`)
+  // Leaderboard & Current Affairs
   const [lb, setLb] = useState<{ leaderboard: any[]; myRank: number | null; totalParticipants: number }>({
     leaderboard: [],
     myRank: null,
     totalParticipants: 0,
   });
-
-  // Current Affairs (`/engagement/current-affairs`)
   const [caPack, setCaPack] = useState<any>(null);
   const [caAns, setCaAns] = useState<Record<string, number>>({});
   const [caRes, setCaRes] = useState<any>(null);
 
-  // Topic Model Test (`/academy/quiz`)
-  const [examId, setExamId] = useState('exam_bcs');
-  const [qCount, setQCount] = useState(10);
-  const [topicQs, setTopicQs] = useState<any[]>([]);
-  const [topicAns, setTopicAns] = useState<Record<number, number>>({});
-  const [topicDone, setTopicDone] = useState(false);
-  const [topicBusy, setTopicBusy] = useState(false);
+  useEffect(() => {
+    if (presetExamId) {
+      setExamId(presetExamId);
+      setNodeId(presetNodeId || '');
+      setTopicTitle(presetTopicTitle || '');
+      setAttemptSession(null);
+      setSubTab('practice');
+    }
+  }, [presetExamId, presetNodeId, presetTopicTitle]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const cat = await apiFetch<{ exams?: { exam_id: string; name_bn: string; name_en: string }[] }>('/academy/catalog', token);
+        if (Array.isArray(cat.exams) && cat.exams.length) setCatalogExams(cat.exams);
+      } catch {
+        /* ignore */
+      }
+    })();
+  }, [token]);
+
+  // Fetch live question bank count for selected exam/node
+  useEffect(() => {
+    let live = true;
+    setAvailableCount(null);
+    const params = new URLSearchParams({
+      exam: examId,
+      node: nodeId,
+      level: 'mixed',
+      mode: 'random',
+      bank: 'v2',
+    });
+    apiFetch<{ available?: number }>(`/academy/quiz/count?${params.toString()}`, token)
+      .then((r) => {
+        if (live && typeof r.available === 'number') setAvailableCount(r.available);
+      })
+      .catch(() => {
+        if (live) setAvailableCount(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [examId, nodeId, token]);
 
   const loadDailyAndLb = useCallback(async () => {
     setDailyLoading(true);
@@ -384,6 +484,60 @@ export function QuizScreen({
   useEffect(() => {
     void loadDailyAndLb();
   }, [loadDailyAndLb]);
+
+  // Exact `worker/src/quiz.js` contract (`minutes: 0, penalty, format: 'practice' | 'test'`)
+  const startPracticeOrTest = async () => {
+    setTopicBusy(true);
+    setTopicAns({});
+    try {
+      const safeCount = availableCount && availableCount > 0 ? Math.min(qCount, availableCount) : qCount;
+      const session = await apiFetch<any>('/academy/quiz', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'start',
+          exam: examId,
+          node: nodeId,
+          count: Math.max(1, safeCount),
+          minutes: 0,
+          penalty,
+          level: 'mixed',
+          mode: 'random',
+          format,
+        }),
+      });
+      setAttemptSession(session);
+    } catch (e) {
+      Alert.alert(
+        tr(lang, 'পরীক্ষা শুরু করা যায়নি', 'Could not start practice'),
+        e instanceof Error ? e.message : tr(lang, 'অন্য পরীক্ষা বা কম প্রশ্ন সংখ্যা বাছাই করুন।', 'Try fewer questions.')
+      );
+    } finally {
+      setTopicBusy(false);
+    }
+  };
+
+  const submitAttempt = async () => {
+    if (!attemptSession || topicSubmitting) return;
+    setTopicSubmitting(true);
+    try {
+      const strAnswers: Record<string, number> = {};
+      for (const [k, v] of Object.entries(topicAns)) strAnswers[String(k)] = v;
+      const finished = await apiFetch<any>('/academy/quiz', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'submit',
+          id: attemptSession.id,
+          answers: strAnswers,
+          revision: (attemptSession.revision || 0) + 1,
+        }),
+      });
+      setAttemptSession(finished);
+    } catch (e) {
+      Alert.alert('Submit', e instanceof Error ? e.message : 'Could not submit');
+    } finally {
+      setTopicSubmitting(false);
+    }
+  };
 
   const submitDaily = async () => {
     if (!daily || submitting) return;
@@ -418,38 +572,21 @@ export function QuizScreen({
     }
   };
 
-  const startTopicTest = async () => {
-    setTopicBusy(true);
-    setTopicDone(false);
-    setTopicAns({});
-    try {
-      const res = await apiFetch<{ questions?: any[] }>('/academy/quiz', token, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'start', exam: examId, count: qCount, level: 'mixed', mode: 'random', practice: true }),
-      });
-      setTopicQs(Array.isArray(res.questions) ? res.questions : []);
-    } catch (e) {
-      Alert.alert(tr(lang, 'মডেল টেস্ট', 'Model Test'), e instanceof Error ? e.message : '');
-    } finally {
-      setTopicBusy(false);
-    }
-  };
-
-  const exams = [
-    { id: 'exam_bcs', bn: 'বিসিএস প্রিলি', en: 'BCS Prelim' },
-    { id: 'exam_bank', bn: 'ব্যাংক জব', en: 'Bank Job' },
-    { id: 'exam_primary', bn: 'প্রাইমারি শিক্ষক', en: 'Primary' },
-    { id: 'exam_ntrca', bn: 'এনটিআরসিএ', en: 'NTRCA' },
-    { id: 'medical_nursing', bn: 'মেডিকেল ও নার্সিং', en: 'Medical' },
-    { id: 'university_admission', bn: 'বিশ্ববিদ্যালয় ভর্তি', en: 'Admission' },
+  const fallbackExams = [
+    { exam_id: 'exam_bcs', name_bn: 'বিসিএস প্রিলিমিনারি', name_en: 'BCS Preliminary' },
+    { exam_id: 'exam_bank', name_bn: 'ব্যাংক জব', name_en: 'Bank Job' },
+    { exam_id: 'exam_primary', name_bn: 'প্রাইমারি শিক্ষক', name_en: 'Primary Teacher' },
+    { exam_id: 'exam_ntrca', name_bn: 'এনটিআরসিএ', name_en: 'NTRCA' },
   ];
+  const examList = catalogExams.length ? catalogExams : fallbackExams;
 
   return (
     <ScrollView style={[styles.wrap, { backgroundColor: theme.bg }]} contentContainerStyle={styles.scroll}>
+      {/* Sub-navigation tabs */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
         {([
-          ['daily', 'আজকের কুইজ', 'Daily Quiz'],
-          ['topic', 'মডেল টেস্ট', 'Model Test'],
+          ['practice', 'প্র্যাকটিস ও মডেল টেস্ট', 'Practice & Model Test'],
+          ['daily', 'আজকের লাইভ কুইজ', 'Daily Live Quiz'],
           ['ca', 'কারেন্ট অ্যাফেয়ার্স', 'Current Affairs'],
           ['leaderboard', 'লিডারবোর্ড', 'Leaderboard'],
         ] as const).map(([id, bn, en]) => {
@@ -467,7 +604,7 @@ export function QuizScreen({
                 },
               ]}
             >
-              <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+              <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12.5 }}>
                 {lang === 'en' ? en : bn}
               </Text>
             </Pressable>
@@ -475,6 +612,223 @@ export function QuizScreen({
         })}
       </ScrollView>
 
+      {/* 1. PRACTICE & MODEL TEST */}
+      {subTab === 'practice' && (
+        <>
+          <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>
+                {tr(lang, 'পরীক্ষা ও মোড বাছাই করুন', 'Choose Exam & Practice Mode')}
+              </Text>
+              {availableCount !== null && (
+                <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800' }}>
+                  {bnNum(availableCount, lang)} {tr(lang, 'টি প্রশ্ন আছে', 'MCQs')}
+                </Text>
+              )}
+            </View>
+
+            {Boolean(nodeId) && (
+              <View style={[styles.topicScopePill, { backgroundColor: theme.primarySoft }]}>
+                <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800', flex: 1 }}>
+                  🎯 {topicTitle || nodeId}
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    setNodeId('');
+                    setTopicTitle('');
+                  }}
+                >
+                  <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '800' }}>
+                    {tr(lang, 'পূর্ণ সিলেবাস', 'Reset')}
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 10 }}>
+              {examList.map((ex) => {
+                const active = examId === ex.exam_id;
+                return (
+                  <Pressable
+                    key={ex.exam_id}
+                    onPress={() => {
+                      setExamId(ex.exam_id);
+                      setNodeId('');
+                      setTopicTitle('');
+                      setAttemptSession(null);
+                    }}
+                    style={[styles.chip, { backgroundColor: active ? theme.primary : theme.chipBg }]}
+                  >
+                    <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '700', fontSize: 12 }}>
+                      {lang === 'en' ? ex.name_en : ex.name_bn}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {/* Mode: Instant Practice vs Full Exam */}
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+              {([
+                ['practice', 'তাৎক্ষণিক প্র্যাকটিস (ব্যাখ্যাসহ)', 'Instant Practice'],
+                ['test', 'মডেল টেস্ট (নেগেটিভ মার্কিং)', 'Model Test'],
+              ] as const).map(([mId, bn, en]) => {
+                const on = format === mId;
+                return (
+                  <Pressable
+                    key={mId}
+                    onPress={() => {
+                      setFormat(mId);
+                      setAttemptSession(null);
+                    }}
+                    style={[
+                      styles.subTabBtn,
+                      {
+                        backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                        borderColor: on ? theme.primary : theme.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: on ? theme.primary : theme.textSub, fontSize: 11.5, fontWeight: '800' }}>
+                      {lang === 'en' ? en : bn}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Question Count + Negative Marking */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              {[10, 20, 30, 50, 100].map((c) => (
+                <Pressable
+                  key={c}
+                  onPress={() => setQCount(c)}
+                  style={[styles.chip, { backgroundColor: qCount === c ? theme.navy : theme.chipBg }]}
+                >
+                  <Text style={{ color: qCount === c ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+                    {bnNum(c, lang)} {tr(lang, 'টি', 'Q')}
+                  </Text>
+                </Pressable>
+              ))}
+              {format === 'test' &&
+                ([0, 0.25, 0.5] as const).map((p) => (
+                  <Pressable
+                    key={`p-${p}`}
+                    onPress={() => setPenalty(p)}
+                    style={[styles.chip, { backgroundColor: penalty === p ? theme.warningBg : theme.chipBg }]}
+                  >
+                    <Text style={{ color: penalty === p ? theme.warning : theme.textSub, fontWeight: '800', fontSize: 11.5 }}>
+                      -{p}
+                    </Text>
+                  </Pressable>
+                ))}
+            </View>
+
+            <Pressable
+              onPress={() => void startPracticeOrTest()}
+              disabled={topicBusy}
+              style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
+            >
+              {topicBusy ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>
+                  {format === 'practice'
+                    ? tr(lang, 'প্র্যাকটিস শুরু করুন', 'Start Practice')
+                    : tr(lang, 'মডেল টেস্ট শুরু করুন', 'Start Model Test')}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+
+          {attemptSession?.score && (
+            <View style={[styles.scoreBanner, { backgroundColor: theme.successBg, marginBottom: 12 }]}>
+              <Award size={20} color={theme.success} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.success, fontWeight: '900', fontSize: 16 }}>
+                  {tr(lang, 'প্রাপ্ত নম্বর:', 'Final Marks:')} {attemptSession.score.marks} /{' '}
+                  {attemptSession.questions?.length || qCount}
+                </Text>
+                <Text style={{ color: theme.textSub, fontSize: 12, marginTop: 2 }}>
+                  সঠিক: {bnNum(attemptSession.score.right, lang)} · ভুল: {bnNum(attemptSession.score.wrong, lang)} · ফাঁকা:{' '}
+                  {bnNum(attemptSession.score.blank, lang)}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {(attemptSession?.questions || []).map((q: any, idx: number) => {
+            const picked = topicAns[idx];
+            const isInstantPractice = format === 'practice' && picked !== undefined;
+            const isFinished = Boolean(attemptSession?.finished) || isInstantPractice;
+            const locked = Boolean(attemptSession?.finished) || (format === 'practice' && picked !== undefined);
+
+            return (
+              <View key={`${q.id}-${idx}`} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 10 }]}>
+                  {bnNum(idx + 1, lang)}. {q.title}
+                </Text>
+                {q.source ? (
+                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '700', marginBottom: 8 }}>
+                    📌 {q.source}
+                  </Text>
+                ) : null}
+                {(q.options || []).map((opt: string, oi: number) => {
+                  const isPicked = picked === oi;
+                  const isRight = q.correct === oi;
+                  let bg = theme.inputBg;
+                  let bd = theme.border;
+                  if (isFinished && q.correct !== undefined) {
+                    if (isRight) {
+                      bg = theme.successBg;
+                      bd = theme.success;
+                    } else if (isPicked) {
+                      bg = theme.dangerBg;
+                      bd = theme.danger;
+                    }
+                  } else if (isPicked) {
+                    bg = theme.primarySoft;
+                    bd = theme.primary;
+                  }
+                  return (
+                    <Pressable
+                      key={oi}
+                      disabled={locked}
+                      onPress={() => setTopicAns((p) => ({ ...p, [idx]: oi }))}
+                      style={[styles.quizOpt, { backgroundColor: bg, borderColor: bd }]}
+                    >
+                      <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: isPicked ? '700' : '500' }}>
+                        {String.fromCharCode(65 + oi)}. {opt}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {isFinished && q.explanation ? (
+                  <View style={{ backgroundColor: theme.cardAlt, borderRadius: 10, padding: 10, marginTop: 6 }}>
+                    <Text style={{ color: theme.textSub, fontSize: 12.5, lineHeight: 19 }}>💡 {q.explanation}</Text>
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+
+          {attemptSession?.questions?.length > 0 && !attemptSession.finished && (
+            <Pressable
+              onPress={() => void submitAttempt()}
+              disabled={topicSubmitting}
+              style={[styles.primaryBtn, { backgroundColor: theme.success, marginBottom: 24 }]}
+            >
+              {topicSubmitting ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>{tr(lang, 'পরীক্ষা সম্পন্ন করে নম্বর দেখুন', 'Submit & View Score')}</Text>
+              )}
+            </Pressable>
+          )}
+        </>
+      )}
+
+      {/* 2. DAILY LIVE QUIZ */}
       {subTab === 'daily' && (
         <>
           {dailyLoading ? (
@@ -574,127 +928,19 @@ export function QuizScreen({
         </>
       )}
 
-      {subTab === 'topic' && (
-        <>
-          <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>
-              {tr(lang, 'পরীক্ষা ভিত্তিক মডেল টেস্ট', 'Exam-Wise Model Test')}
-            </Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 10 }}>
-              {exams.map((ex) => {
-                const active = examId === ex.id;
-                return (
-                  <Pressable
-                    key={ex.id}
-                    onPress={() => setExamId(ex.id)}
-                    style={[styles.chip, { backgroundColor: active ? theme.primary : theme.chipBg }]}
-                  >
-                    <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '700', fontSize: 12 }}>
-                      {lang === 'en' ? ex.en : ex.bn}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
-              {[10, 20, 30, 50].map((c) => (
-                <Pressable
-                  key={c}
-                  onPress={() => setQCount(c)}
-                  style={[styles.chip, { backgroundColor: qCount === c ? theme.navy : theme.chipBg }]}
-                >
-                  <Text style={{ color: qCount === c ? '#FFFFFF' : theme.text, fontWeight: '700', fontSize: 12 }}>
-                    {bnNum(c, lang)} {tr(lang, 'প্রশ্ন', 'Q')}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-            <Pressable
-              onPress={() => void startTopicTest()}
-              disabled={topicBusy}
-              style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
-            >
-              {topicBusy ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <Text style={styles.primaryBtnText}>{tr(lang, 'পরীক্ষা শুরু করুন', 'Start Exam')}</Text>
-              )}
-            </Pressable>
-          </View>
-
-          {topicDone && (
-            <View style={[styles.scoreBanner, { backgroundColor: theme.successBg, marginBottom: 12 }]}>
-              <Award size={18} color={theme.success} />
-              <Text style={{ color: theme.success, fontWeight: '900', fontSize: 15 }}>
-                {tr(lang, 'সঠিক উত্তর:', 'Correct:')}{' '}
-                {bnNum(topicQs.filter((q, i) => topicAns[i] === q.correct).length, lang)} / {bnNum(topicQs.length, lang)}
-              </Text>
-            </View>
-          )}
-
-          {topicQs.map((q, idx) => {
-            const picked = topicAns[idx];
-            return (
-              <View key={`${q.id}-${idx}`} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 10 }]}>
-                  {bnNum(idx + 1, lang)}. {q.title}
-                </Text>
-                {(q.options || []).map((opt: string, oi: number) => {
-                  const isPicked = picked === oi;
-                  const isRight = q.correct === oi;
-                  let bg = theme.inputBg;
-                  let bd = theme.border;
-                  if (topicDone) {
-                    if (isRight) {
-                      bg = theme.successBg;
-                      bd = theme.success;
-                    } else if (isPicked) {
-                      bg = theme.dangerBg;
-                      bd = theme.danger;
-                    }
-                  } else if (isPicked) {
-                    bg = theme.primarySoft;
-                    bd = theme.primary;
-                  }
-                  return (
-                    <Pressable
-                      key={oi}
-                      disabled={topicDone}
-                      onPress={() => setTopicAns((p) => ({ ...p, [idx]: oi }))}
-                      style={[styles.quizOpt, { backgroundColor: bg, borderColor: bd }]}
-                    >
-                      <Text style={{ color: theme.text, fontSize: 13 }}>{opt}</Text>
-                    </Pressable>
-                  );
-                })}
-                {topicDone && q.explanation ? (
-                  <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 6 }}>{q.explanation}</Text>
-                ) : null}
-              </View>
-            );
-          })}
-
-          {topicQs.length > 0 && !topicDone && (
-            <Pressable
-              onPress={() => setTopicDone(true)}
-              style={[styles.primaryBtn, { backgroundColor: theme.success, marginBottom: 20 }]}
-            >
-              <Text style={styles.primaryBtnText}>{tr(lang, 'ফলাফল দেখুন', 'Finish & View Score')}</Text>
-            </Pressable>
-          )}
-        </>
-      )}
-
+      {/* 3. CURRENT AFFAIRS (`highlights` + `questions`) */}
       {subTab === 'ca' && (
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 8 }]}>
             {tr(lang, 'সাম্প্রতিক সাধারণ জ্ঞান (Current Affairs)', 'Daily Current Affairs')}
           </Text>
-          {!caPack?.items?.length && !caPack?.questions?.length ? (
-            <Text style={{ color: theme.textMuted }}>{tr(lang, 'আজকের কারেন্ট অ্যাফেয়ার্স পাওয়া যায়নি।', 'No current affairs pack today.')}</Text>
+          {!caPack?.highlights?.length && !caPack?.questions?.length ? (
+            <Text style={{ color: theme.textMuted }}>
+              {tr(lang, 'আজকের কারেন্ট অ্যাফেয়ার্স পাওয়া যায়নি।', 'No current affairs pack today.')}
+            </Text>
           ) : (
             <>
-              {(caPack.items || caPack.summaries || []).map((it: any, i: number) => (
+              {(caPack.highlights || []).map((it: any, i: number) => (
                 <View key={i} style={[styles.timelineRow, { borderTopColor: theme.border }]}>
                   <CheckCircle2 size={15} color={theme.primary} />
                   <Text style={{ color: theme.textSub, fontSize: 13, flex: 1, lineHeight: 19 }}>
@@ -702,43 +948,67 @@ export function QuizScreen({
                   </Text>
                 </View>
               ))}
-              {(caPack.questions || []).map((q: any, idx: number) => (
-                <View key={q.id || idx} style={{ marginTop: 12 }}>
-                  <Text style={{ color: theme.text, fontWeight: '700', marginBottom: 6 }}>
-                    {bnNum(idx + 1, lang)}. {q.questionBn || q.title}
-                  </Text>
-                  {(q.options || []).map((opt: string, oi: number) => (
-                    <Pressable
-                      key={oi}
-                      onPress={() => setCaAns((p) => ({ ...p, [q.id]: oi }))}
-                      style={[
-                        styles.quizOpt,
-                        {
-                          backgroundColor: caAns[q.id] === oi ? theme.primarySoft : theme.inputBg,
-                          borderColor: caAns[q.id] === oi ? theme.primary : theme.border,
-                        },
-                      ]}
-                    >
-                      <Text style={{ color: theme.text, fontSize: 13 }}>{opt}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ))}
+              {(caPack.questions || []).map((q: any, idx: number) => {
+                const picked = caAns[q.id];
+                const locked = Boolean(caRes);
+                return (
+                  <View key={q.id || idx} style={{ marginTop: 14 }}>
+                    <Text style={{ color: theme.text, fontWeight: '700', marginBottom: 8, lineHeight: 20 }}>
+                      {bnNum(idx + 1, lang)}. {q.questionBn || q.title}
+                    </Text>
+                    {(q.options || []).map((opt: string, oi: number) => {
+                      const isPicked = picked === oi;
+                      const isRight = q.correctIndex === oi;
+                      let bg = theme.inputBg;
+                      let bd = theme.border;
+                      if (locked && q.correctIndex !== undefined) {
+                        if (isRight) {
+                          bg = theme.successBg;
+                          bd = theme.success;
+                        } else if (isPicked) {
+                          bg = theme.dangerBg;
+                          bd = theme.danger;
+                        }
+                      } else if (isPicked) {
+                        bg = theme.primarySoft;
+                        bd = theme.primary;
+                      }
+                      return (
+                        <Pressable
+                          key={oi}
+                          disabled={locked}
+                          onPress={() => setCaAns((p) => ({ ...p, [q.id]: oi }))}
+                          style={[styles.quizOpt, { backgroundColor: bg, borderColor: bd }]}
+                        >
+                          <Text style={{ color: theme.text, fontSize: 13 }}>{opt}</Text>
+                        </Pressable>
+                      );
+                    })}
+                    {locked && q.explanationBn ? (
+                      <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4 }}>💡 {q.explanationBn}</Text>
+                    ) : null}
+                  </View>
+                );
+              })}
               {(caPack.questions || []).length > 0 && !caRes && (
-                <Pressable onPress={() => void submitCa()} style={[styles.primaryBtn, { backgroundColor: theme.primary, marginTop: 8 }]}>
-                  <Text style={styles.primaryBtnText}>{tr(lang, 'জমা দিন', 'Submit')}</Text>
+                <Pressable onPress={() => void submitCa()} style={[styles.primaryBtn, { backgroundColor: theme.primary, marginTop: 10 }]}>
+                  <Text style={styles.primaryBtnText}>{tr(lang, 'কারেন্ট অ্যাফেয়ার্স জমা দিন', 'Submit Current Affairs')}</Text>
                 </Pressable>
               )}
               {caRes && (
-                <Text style={{ color: theme.success, fontWeight: '800', marginTop: 10 }}>
-                  {tr(lang, `স্কোর: ${caRes.score}/${caRes.totalQuestions}`, `Score: ${caRes.score}/${caRes.totalQuestions}`)}
-                </Text>
+                <View style={[styles.scoreBanner, { backgroundColor: theme.successBg }]}>
+                  <Trophy size={18} color={theme.success} />
+                  <Text style={{ color: theme.success, fontWeight: '900' }}>
+                    {tr(lang, `স্কোর: ${caRes.score}/${caRes.totalQuestions}`, `Score: ${caRes.score}/${caRes.totalQuestions}`)}
+                  </Text>
+                </View>
               )}
             </>
           )}
         </View>
       )}
 
+      {/* 4. LEADERBOARD */}
       {subTab === 'leaderboard' && (
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 10 }]}>
@@ -770,7 +1040,71 @@ export function QuizScreen({
   );
 }
 
-/* ───────────────────────── 4. LIVE AI MOCK VIVA & AI CAREER MENTOR ───────────────────────── */
+/* ───────────────────────── 4. VOICE + TEXT AI MOCK VIVA & AI CAREER MENTOR ───────────────────────── */
+
+const VOICE_RECORDER_HTML = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+  body { background: transparent; display: flex; align-items: center; justify-content: center; height: 100vh; }
+  button {
+    width: 100%; height: 48px; border-radius: 14px; border: none;
+    background: #4F46E5; color: #fff; font-size: 14px; font-weight: 800;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  button.rec { background: #DC2626; }
+</style>
+</head>
+<body>
+  <button id="micBtn">🎙️ মাইকে ট্যাপ করে ভয়েসে উত্তর বলুন</button>
+  <script>
+    let recorder = null, stream = null, chunks = [], recording = false;
+    const btn = document.getElementById('micBtn');
+
+    async function toggle() {
+      if (recording && recorder) {
+        recording = false;
+        btn.className = '';
+        btn.textContent = '⏳ ভয়েস বিশ্লেষণ হচ্ছে…';
+        recorder.stop();
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        chunks = [];
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+        recorder = new MediaRecorder(stream, { mimeType: mime });
+        recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+        recorder.onstop = () => {
+          try { stream.getTracks().forEach(t => t.stop()); } catch(e){}
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'VOICE_BLOB',
+              base64: String(reader.result || ''),
+              mimeType: blob.type || 'audio/webm'
+            }));
+            btn.className = '';
+            btn.textContent = '🎙️ মাইকে ট্যাপ করে ভয়েসে উত্তর বলুন';
+          };
+          reader.readAsDataURL(blob);
+        };
+        recorder.start();
+        recording = true;
+        btn.className = 'rec';
+        btn.textContent = '⏹ কথা বলা শেষ হলে এখানে চাপুন';
+      } catch (err) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'MIC_ERR', message: err && err.message ? err.message : 'mic_denied' }));
+      }
+    }
+    btn.onclick = toggle;
+  </script>
+</body>
+</html>`;
 
 export function MentorScreen({
   token,
@@ -785,16 +1119,17 @@ export function MentorScreen({
 }) {
   const [mode, setMode] = useState<'mentor' | 'viva'>(initialMode);
 
-  // Live AI Mock Viva (`/engagement/mock-viva/start` & `/engagement/mock-viva/answer`)
+  // Live AI Mock Viva
   const [vivaTrack, setVivaTrack] = useState<'bcs' | 'bank' | 'ntrca' | 'primary_govt'>('bcs');
   const [vivaSubject, setVivaSubject] = useState('general');
+  const [voiceChoice, setVoiceChoice] = useState<'auto' | 'Charon' | 'Kore' | 'Fenrir' | 'Puck' | 'Aoede'>('auto');
   const [vivaSession, setVivaSession] = useState<any>(null);
   const [vivaAudioUrl, setVivaAudioUrl] = useState<string | null>(null);
   const [voiceOn, setVoiceOn] = useState(true);
   const [vivaInput, setVivaInput] = useState('');
   const [vivaBusy, setVivaBusy] = useState(false);
 
-  // Live AI Career Mentor (`/mentor/chat`)
+  // Live AI Career Mentor
   const [convId, setConvId] = useState('');
   const [mentorMsgs, setMentorMsgs] = useState<{ role: 'user' | 'assistant'; text: string }[]>([]);
   const [mentorInput, setMentorInput] = useState('');
@@ -804,18 +1139,32 @@ export function MentorScreen({
     setMode(initialMode);
   }, [initialMode]);
 
+  useEffect(() => {
+    if (mode === 'viva' && Platform.OS === 'android') {
+      void PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO).catch(() => {});
+    }
+  }, [mode]);
+
   const playBoardTts = (text: string, voice = 'Charon', emotion = 'strict') => {
     if (!voiceOn || !text.trim()) return;
-    const url = `${API_URL}/engagement/mock-viva/tts?lang=${lang}&voice=${encodeURIComponent(voice)}&emotion=${encodeURIComponent(emotion)}&text=${encodeURIComponent(text.slice(0, 520))}`;
+    const chosen = voiceChoice === 'auto' ? voice : voiceChoice;
+    const url = `${API_URL}/engagement/mock-viva/tts?lang=${lang}&voice=${encodeURIComponent(chosen)}&emotion=${encodeURIComponent(emotion)}&text=${encodeURIComponent(text.slice(0, 560))}&t=${Date.now()}`;
     setVivaAudioUrl(url);
   };
 
   const startViva = async () => {
+    if (Platform.OS === 'android') {
+      await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO).catch(() => {});
+    }
     setVivaBusy(true);
     try {
       const out = await apiFetch<any>('/engagement/mock-viva/start', token, {
         method: 'POST',
-        body: JSON.stringify({ trackKey: vivaTrack, subjectKey: vivaSubject }),
+        body: JSON.stringify({
+          trackKey: vivaTrack,
+          subjectKey: vivaSubject,
+          voiceName: voiceChoice === 'auto' ? '' : voiceChoice,
+        }),
       });
       if (out.ok) {
         setVivaSession(out);
@@ -828,7 +1177,52 @@ export function MentorScreen({
     }
   };
 
-  const sendVivaAnswer = async () => {
+  const applyVivaResponse = (out: any) => {
+    setVivaSession((prev: any) => ({
+      ...prev,
+      completed: out.completed,
+      currentIndex: out.currentIndex,
+      questionBn: out.nextQuestionBn,
+      avgScore: out.avgScore,
+      summaryBn: out.summaryBn,
+      transcript: out.transcript,
+    }));
+    if (out.nextQuestionBn) {
+      playBoardTts(out.nextQuestionBn, out.boardVoice || 'Fenrir', out.boardEmotion || 'probing');
+    }
+  };
+
+  const sendVivaVoice = async (audioBase64: string, mimeType: string) => {
+    if (!vivaSession || vivaBusy) return;
+    setVivaBusy(true);
+    try {
+      const out = await apiFetch<any>('/engagement/mock-viva/voice-answer', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId: vivaSession.sessionId,
+          trackKey: vivaSession.trackKey,
+          subjectKey: vivaSession.subjectKey || vivaSubject,
+          currentIndex: vivaSession.currentIndex,
+          questionBn: vivaSession.questionBn,
+          transcript: vivaSession.transcript,
+          audioBase64,
+          mimeType,
+          speechLang: lang === 'en' ? 'en-US' : 'bn-BD',
+          voiceName: voiceChoice === 'auto' ? '' : voiceChoice,
+        }),
+      });
+      if (out.ok) applyVivaResponse(out);
+    } catch (e) {
+      Alert.alert(
+        tr(lang, 'ভয়েস স্পষ্ট শোনা যায়নি', 'Voice not clear'),
+        e instanceof Error ? e.message : tr(lang, 'আবার মাইকে বলুন অথবা নিচে লিখে পাঠান।', 'Try speaking again or type below.')
+      );
+    } finally {
+      setVivaBusy(false);
+    }
+  };
+
+  const sendVivaText = async () => {
     if (!vivaSession || !vivaInput.trim() || vivaBusy) return;
     const ans = vivaInput.trim();
     setVivaInput('');
@@ -845,20 +1239,7 @@ export function MentorScreen({
           transcript: vivaSession.transcript,
         }),
       });
-      if (out.ok) {
-        setVivaSession({
-          ...vivaSession,
-          completed: out.completed,
-          currentIndex: out.currentIndex,
-          questionBn: out.nextQuestionBn,
-          avgScore: out.avgScore,
-          summaryBn: out.summaryBn,
-          transcript: out.transcript,
-        });
-        if (out.nextQuestionBn) {
-          playBoardTts(out.nextQuestionBn, out.boardVoice || 'Fenrir', out.boardEmotion || 'probing');
-        }
-      }
+      if (out.ok) applyVivaResponse(out);
     } catch (e) {
       Alert.alert('AI Mock Viva', e instanceof Error ? e.message : 'Failed to submit answer');
     } finally {
@@ -891,18 +1272,31 @@ export function MentorScreen({
   };
 
   const tracks = [
-    { key: 'bcs' as const, bn: 'বিসিএস ভাইভা বোর্ড', en: 'BCS Board' },
-    { key: 'bank' as const, bn: 'ব্যাংক নিয়োগ ভাইভা', en: 'Bank Viva' },
-    { key: 'ntrca' as const, bn: 'এনটিআরসিএ ভাইভা', en: 'NTRCA Viva' },
-    { key: 'primary_govt' as const, bn: 'প্রাইমারি ও সরকারি', en: 'Primary & Govt' },
+    { key: 'bcs' as const, bn: 'বিসিএস ভাইভা বোর্ড (BCS)', en: 'BCS Viva Board' },
+    { key: 'bank' as const, bn: 'ব্যাংক ও বাংলাদেশ ব্যাংক', en: 'Bank & BB Viva' },
+    { key: 'ntrca' as const, bn: 'এনটিআরসিএ ও শিক্ষক নিবন্ধন', en: 'NTRCA Viva' },
+    { key: 'primary_govt' as const, bn: 'প্রাইমারি, মন্ত্রণালয় ও পুলিশ', en: 'Primary & Ministry' },
   ];
 
   const subjects = [
-    { key: 'general', bn: 'পূর্ণাঙ্গ বোর্ড', en: 'Full Board' },
-    { key: 'bangladesh', bn: 'বাংলাদেশ ও সংবিধান', en: 'Bangladesh' },
-    { key: 'international', bn: 'আন্তর্জাতিক ও সাম্প্রতিক', en: 'International' },
-    { key: 'economics_banking', bn: 'অর্থনীতি ও ব্যাংকিং', en: 'Banking' },
-    { key: 'ethics_situational', bn: 'সিচুয়েশনাল প্রশ্ন', en: 'Situational' },
+    { key: 'general', bn: 'সাধারণ ও পূর্ণাঙ্গ বোর্ড', en: 'All-Round Board' },
+    { key: 'intro', bn: 'পরিচয় ও ক্যাডার পছন্দ', en: 'Intro & Cadre Choice' },
+    { key: 'bangladesh', bn: 'বাংলাদেশ ও সংবিধান', en: 'Bangladesh & Constitution' },
+    { key: 'international', bn: 'আন্তর্জাতিক ও সাম্প্রতিক', en: 'International Affairs' },
+    { key: 'economics_banking', bn: 'অর্থনীতি ও ব্যাংকিং', en: 'Economics & Banking' },
+    { key: 'bangla', bn: 'বাংলা ভাষা ও সাহিত্য', en: 'Bangla Literature' },
+    { key: 'english', bn: 'ইংরেজি ও কমিউনিকেশন', en: 'English' },
+    { key: 'science_ict', bn: 'বিজ্ঞান ও আইসিটি', en: 'Science & ICT' },
+    { key: 'ethics_situational', bn: 'সিচুয়েশনাল ও নৈতিক সিদ্ধান্ত', en: 'Situational' },
+  ];
+
+  const voices = [
+    { key: 'auto' as const, bn: '৫ জন বোর্ড মেম্বার (অটো)', en: 'Full 5-Voice Board' },
+    { key: 'Charon' as const, bn: 'চেয়ারম্যান (গম্ভীর পুরুষ)', en: 'Chairman (Charon)' },
+    { key: 'Kore' as const, bn: 'ম্যাডাম (তীক্ষ্ণ নারী)', en: 'Madam (Kore)' },
+    { key: 'Fenrir' as const, bn: 'এক্সপার্ট (কঠোর)', en: 'Expert (Fenrir)' },
+    { key: 'Puck' as const, bn: 'কাউন্টার মেম্বার', en: 'Counter (Puck)' },
+    { key: 'Aoede' as const, bn: 'সিনিয়র মেম্বার', en: 'Senior (Aoede)' },
   ];
 
   return (
@@ -910,7 +1304,19 @@ export function MentorScreen({
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={[styles.wrap, { backgroundColor: theme.bg }]}
     >
-      <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 }}>
+      <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 6 }}>
+        <Pressable
+          onPress={() => setMode('viva')}
+          style={[
+            styles.subTabBtn,
+            { backgroundColor: mode === 'viva' ? theme.primary : theme.card, borderColor: theme.border },
+          ]}
+        >
+          <Mic size={14} color={mode === 'viva' ? '#FFFFFF' : theme.primary} />
+          <Text style={{ color: mode === 'viva' ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+            {tr(lang, 'AI ভয়েস মক ভাইভা', 'AI Voice Mock Viva')}
+          </Text>
+        </Pressable>
         <Pressable
           onPress={() => setMode('mentor')}
           style={[
@@ -923,27 +1329,15 @@ export function MentorScreen({
             {tr(lang, 'AI ক্যারিয়ার মেন্টর', 'AI Career Mentor')}
           </Text>
         </Pressable>
-        <Pressable
-          onPress={() => setMode('viva')}
-          style={[
-            styles.subTabBtn,
-            { backgroundColor: mode === 'viva' ? theme.primary : theme.card, borderColor: theme.border },
-          ]}
-        >
-          <Mic size={14} color={mode === 'viva' ? '#FFFFFF' : theme.primary} />
-          <Text style={{ color: mode === 'viva' ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
-            {tr(lang, 'AI মক ভাইভা বোর্ড', 'AI Mock Viva')}
-          </Text>
-        </Pressable>
       </View>
 
       {mode === 'viva' ? (
         <>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14 }}>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, paddingBottom: 24 }}>
             <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                 <Text style={[styles.cardTitle, { color: theme.text }]}>
-                  {tr(lang, 'ভাইভা ক্যাডার ও বিষয় নির্বাচন', 'Select Viva Board & Topic')}
+                  {tr(lang, 'ভাইভা বোর্ড, বিষয় ও ভয়েস নির্বাচন', 'Viva Board, Subject & Voice')}
                 </Text>
                 <Pressable
                   onPress={() => {
@@ -952,9 +1346,10 @@ export function MentorScreen({
                   }}
                   style={[styles.followChip, { backgroundColor: theme.primarySoft }]}
                 >
-                  {voiceOn ? <Volume2 size={14} color={theme.primary} /> : <VolumeX size={14} color={theme.textMuted} />}
+                  {voiceOn ? <Volume2 size={15} color={theme.primary} /> : <VolumeX size={15} color={theme.textMuted} />}
                 </Pressable>
               </View>
+
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
                 {tracks.map((t) => (
                   <Pressable
@@ -968,7 +1363,8 @@ export function MentorScreen({
                   </Pressable>
                 ))}
               </ScrollView>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
                 {subjects.map((s) => (
                   <Pressable
                     key={s.key}
@@ -981,23 +1377,69 @@ export function MentorScreen({
                   </Pressable>
                 ))}
               </ScrollView>
-              <Pressable onPress={() => void startViva()} disabled={vivaBusy} style={[styles.primaryBtn, { backgroundColor: theme.primary }]}>
-                <Mic size={15} color="#FFFFFF" />
-                <Text style={styles.primaryBtnText}>{tr(lang, 'নতুন ভাইভা বোর্ড শুরু করুন', 'Start New Viva Session')}</Text>
+
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                {voices.map((vc) => (
+                  <Pressable
+                    key={vc.key}
+                    onPress={() => setVoiceChoice(vc.key)}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: voiceChoice === vc.key ? theme.violetBg : theme.chipBg },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: voiceChoice === vc.key ? theme.violet : theme.textSub,
+                        fontSize: 11.5,
+                        fontWeight: '800',
+                      }}
+                    >
+                      🔊 {lang === 'en' ? vc.en : vc.bn}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+
+              <Pressable
+                onPress={() => void startViva()}
+                disabled={vivaBusy}
+                style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
+              >
+                {vivaBusy && !vivaSession ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Mic size={15} color="#FFFFFF" />
+                    <Text style={styles.primaryBtnText}>
+                      {tr(lang, 'অডিও মক ভাইভা শুরু করুন', 'Start Audio Mock Viva')}
+                    </Text>
+                  </>
+                )}
               </Pressable>
             </View>
 
             {vivaSession && (
               <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 {(vivaSession.transcript || []).map((turn: any, idx: number) => (
-                  <View key={idx} style={{ marginBottom: 12 }}>
+                  <View
+                    key={idx}
+                    style={{
+                      marginBottom: 12,
+                      paddingBottom: 10,
+                      borderBottomWidth: 1,
+                      borderBottomColor: theme.border,
+                    }}
+                  >
                     <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 13 }}>
                       বোর্ড প্রশ্ন {bnNum(idx + 1, lang)}: {turn.questionBn}
                     </Text>
-                    <Text style={{ color: theme.text, fontSize: 13, marginTop: 4 }}>উত্তর: {turn.answerBn}</Text>
+                    <Text style={{ color: theme.text, fontSize: 13.5, marginTop: 4 }}>
+                      আপনার উত্তর: {turn.answerBn}
+                    </Text>
                     {turn.feedbackBn && (
-                      <Text style={{ color: theme.success, fontSize: 12, marginTop: 3 }}>
-                        মূল্যায়ন ({turn.score}/10): {turn.feedbackBn}
+                      <Text style={{ color: theme.success, fontSize: 12.5, marginTop: 4, fontWeight: '700' }}>
+                        বোর্ড মূল্যায়ন ({turn.score}/10): {turn.feedbackBn}
                       </Text>
                     )}
                   </View>
@@ -1005,24 +1447,72 @@ export function MentorScreen({
 
                 {!vivaSession.completed && vivaSession.questionBn && (
                   <View style={[styles.vivaPromptBox, { backgroundColor: theme.primarySoft }]}>
-                    <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800', marginBottom: 4 }}>
-                      {tr(lang, 'ভাইভা বোর্ডের বর্তমান প্রশ্ন', 'Current Board Question')}
-                    </Text>
-                    <Text style={{ color: theme.text, fontSize: 15, fontWeight: '800', lineHeight: 22 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '900' }}>
+                        {tr(lang, `বোর্ড প্রশ্ন ${(vivaSession.currentIndex || 0) + 1} / ৫`, `Board Question ${(vivaSession.currentIndex || 0) + 1} / 5`)}
+                      </Text>
+                      <Pressable
+                        onPress={() =>
+                          playBoardTts(
+                            vivaSession.questionBn,
+                            vivaSession.boardVoice || 'Charon',
+                            vivaSession.boardEmotion || 'strict'
+                          )
+                        }
+                      >
+                        <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800' }}>
+                          🔊 {tr(lang, 'আবার শুনুন', 'Replay')}
+                        </Text>
+                      </Pressable>
+                    </View>
+                    <Text style={{ color: theme.text, fontSize: 15.5, fontWeight: '800', lineHeight: 23 }}>
                       {vivaSession.questionBn}
                     </Text>
+
+                    {/* Real Voice Microphone Recorder Button */}
+                    <View style={{ height: 54, marginTop: 14 }}>
+                      <WebView
+                        originWhitelist={['*']}
+                        source={{ baseUrl: 'https://jobmama.pages.dev', html: VOICE_RECORDER_HTML }}
+                        style={{ flex: 1, backgroundColor: 'transparent' }}
+                        javaScriptEnabled
+                        mediaPlaybackRequiresUserAction={false}
+                        mediaCapturePermissionGrantType="grant"
+                        onMessage={(ev: WebViewMessageEvent): void => {
+                          try {
+                            const msg = JSON.parse(ev.nativeEvent.data);
+                            if (msg.type === 'VOICE_BLOB' && msg.base64) {
+                              void sendVivaVoice(msg.base64, msg.mimeType || 'audio/webm');
+                            } else if (msg.type === 'MIC_ERR') {
+                              Alert.alert(
+                                tr(lang, 'মাইক্রোফোন অনুমতি প্রয়োজন', 'Microphone Permission Required'),
+                                tr(
+                                  lang,
+                                  'ভয়েসে উত্তর দিতে অ্যাপের Microphone পারমিশন Allow করুন, অথবা নিচে লিখে উত্তর পাঠান।',
+                                  'Allow microphone access or type your answer below.'
+                                )
+                              );
+                            }
+                          } catch {
+                            /* ignore */
+                          }
+                        }}
+                      />
+                    </View>
                   </View>
                 )}
 
                 {vivaSession.completed && (
                   <View style={[styles.scoreBanner, { backgroundColor: theme.successBg }]}>
-                    <Award size={20} color={theme.success} />
+                    <Award size={22} color={theme.success} />
                     <View style={{ flex: 1 }}>
                       <Text style={{ color: theme.success, fontWeight: '900', fontSize: 16 }}>
-                        চূড়ান্ত গড় স্কোর: {vivaSession.avgScore} / 10
+                        চূড়ান্ত ভাইভা মার্কশিট: গড় {vivaSession.avgScore} / ১০
                       </Text>
                       {vivaSession.summaryBn ? (
-                        <Text style={{ color: theme.textSub, fontSize: 12, marginTop: 4 }}>{vivaSession.summaryBn}</Text>
+                        <Text style={{ color: theme.textSub, fontSize: 12.5, marginTop: 4, lineHeight: 19 }}>
+                          {vivaSession.summaryBn}
+                        </Text>
                       ) : null}
                     </View>
                   </View>
@@ -1036,7 +1526,9 @@ export function MentorScreen({
             <View style={{ height: 1, width: 1, opacity: 0, overflow: 'hidden' }}>
               <WebView
                 key={vivaAudioUrl}
+                originWhitelist={['*']}
                 source={{
+                  baseUrl: 'https://jobmama.pages.dev',
                   html: `<html><body><audio autoplay src="${vivaAudioUrl}"></audio></body></html>`,
                 }}
                 mediaPlaybackRequiresUserAction={false}
@@ -1050,11 +1542,15 @@ export function MentorScreen({
               <TextInput
                 value={vivaInput}
                 onChangeText={setVivaInput}
-                placeholder={tr(lang, 'বোর্ডের প্রশ্নের উত্তর লিখুন (বা কীবোর্ডের মাইক চাপুন)…', 'Type or dictate your viva answer…')}
+                placeholder={tr(lang, 'অথবা এখানে লিখে উত্তর পাঠান…', 'Or type your viva answer here…')}
                 placeholderTextColor={theme.textMuted}
                 style={[styles.chatInput, { backgroundColor: theme.inputBg, color: theme.text, borderColor: theme.border }]}
               />
-              <Pressable onPress={() => void sendVivaAnswer()} disabled={vivaBusy} style={[styles.sendBtn, { backgroundColor: theme.primary }]}>
+              <Pressable
+                onPress={() => void sendVivaText()}
+                disabled={vivaBusy}
+                style={[styles.sendBtn, { backgroundColor: theme.primary }]}
+              >
                 {vivaBusy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Send size={16} color="#FFFFFF" />}
               </Pressable>
             </View>
@@ -1101,7 +1597,9 @@ export function MentorScreen({
                     : { alignSelf: 'flex-start', backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1 },
                 ]}
               >
-                <Text style={{ color: m.role === 'user' ? '#FFFFFF' : theme.text, fontSize: 14, lineHeight: 21 }}>{m.text}</Text>
+                <Text style={{ color: m.role === 'user' ? '#FFFFFF' : theme.text, fontSize: 14, lineHeight: 21 }}>
+                  {m.text}
+                </Text>
               </View>
             ))}
             {mentorBusy && <ActivityIndicator size="small" color={theme.primary} />}
@@ -1115,7 +1613,11 @@ export function MentorScreen({
               placeholderTextColor={theme.textMuted}
               style={[styles.chatInput, { backgroundColor: theme.inputBg, color: theme.text, borderColor: theme.border }]}
             />
-            <Pressable onPress={() => void sendMentorChat()} disabled={mentorBusy} style={[styles.sendBtn, { backgroundColor: theme.primary }]}>
+            <Pressable
+              onPress={() => void sendMentorChat()}
+              disabled={mentorBusy}
+              style={[styles.sendBtn, { backgroundColor: theme.primary }]}
+            >
               <Send size={16} color="#FFFFFF" />
             </Pressable>
           </View>
@@ -1149,7 +1651,13 @@ export function VaultScreen({
   const add = async () => {
     if (!label.trim() || !user.trim() || !secret.trim()) return;
     const next: VaultItem[] = [
-      { id: `${Date.now()}`, label: label.trim(), portal: portal.trim() || 'https://teletalk.com.bd', user: user.trim(), secret: secret.trim() },
+      {
+        id: `${Date.now()}`,
+        label: label.trim(),
+        portal: portal.trim() || 'https://teletalk.com.bd',
+        user: user.trim(),
+        secret: secret.trim(),
+      },
       ...items,
     ];
     await onSaveItems(next);
@@ -1240,7 +1748,9 @@ export function VaultScreen({
                 style={[styles.outlineBtn, { borderColor: theme.danger }]}
               >
                 <Trash2 size={14} color={theme.danger} />
-                <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 12 }}>{tr(lang, 'মুছুন', 'Delete')}</Text>
+                <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 12 }}>
+                  {tr(lang, 'মুছুন', 'Delete')}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -1345,7 +1855,7 @@ const styles = StyleSheet.create({
 
   card: { borderRadius: 18, padding: 15, borderWidth: 1, marginBottom: 12 },
   emptyCard: { borderRadius: 18, padding: 28, borderWidth: 1, alignItems: 'center' },
-  iconSquare: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  iconSquare: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   cardTitle: { fontSize: 15, fontWeight: '800', lineHeight: 21 },
   cardMeta: { fontSize: 12, marginTop: 3 },
 
@@ -1383,7 +1893,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   modalTitle: { fontSize: 15, fontWeight: '800', flex: 1, marginRight: 10 },
-  closeChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 18 },
+  closeChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 11, paddingVertical: 7, borderRadius: 16 },
 
   followChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 14 },
   timelineRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderTopWidth: 1, marginTop: 6 },
@@ -1393,12 +1903,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 6,
     borderRadius: 13,
-    paddingVertical: 11,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   chip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 18, marginRight: 8 },
+  topicScopePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginTop: 8,
+  },
   quizOpt: { borderRadius: 12, borderWidth: 1, padding: 12, marginBottom: 8 },
   scoreBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 14, padding: 12, marginTop: 10 },
   vivaPromptBox: { borderRadius: 14, padding: 14, marginTop: 6 },

@@ -70,6 +70,7 @@ import {
 } from '../src/profileModel';
 import { GENERAL_EDUCATION_LEVELS } from '../src/qualificationCatalog';
 import { apiFetch, bnNum, getGreeting, todayDhakaIso } from './src/api';
+import { pdfJsReaderHtml } from './src/mediaHtml';
 import { AuthScreen, ProfileSetupScreen, SplashScreenView, type AuthUser } from './src/AuthScreen';
 import { AcademyScreen } from './src/AcademyScreen';
 import { ReelsScreen } from './src/ReelsScreen';
@@ -102,11 +103,10 @@ const LANG_KEY = 'jobmama-lang';
 const CACHE_JOBS_KEY = 'jobmama-cache-jobs-v3';
 const SEEN_NOTIF_KEY = 'jobmama-seen-notifs-v1';
 
-type TabId = 'হোম' | 'চাকরি' | 'রিলস' | 'Academy' | 'পত্রিকা';
+type TabId = 'হোম' | 'চাকরি' | 'Academy' | 'প্র্যাকটিস' | 'ভাইভা' | 'পত্রিকা';
 type SubRoute =
   | null
-  | 'কুইজ'
-  | 'ভাইভা'
+  | 'রিলস'
   | 'মেন্টর'
   | 'ক্যালেন্ডার'
   | 'নোটিফিকেশন'
@@ -238,6 +238,7 @@ function JobMamaShell() {
   const [subRoute, setSubRoute] = useState<SubRoute>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [homeFeedTab, setHomeFeedTab] = useState<'matches' | 'deadlines'>('matches');
+  const [practicePreset, setPracticePreset] = useState<{ examId: string; nodeId: string; title: string } | null>(null);
 
   const [jobs, setJobs] = useState<ApiJobRow[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
@@ -377,7 +378,7 @@ function JobMamaShell() {
     setJobsError(false);
     try {
       const [jobsRes, profRes, dataRes, notifRes, setRes] = await Promise.all([
-        apiFetch<ApiJobRow[] | { jobs?: ApiJobRow[] }>('/jobs', authToken),
+        apiFetch<ApiJobRow[] | { items?: ApiJobRow[]; jobs?: ApiJobRow[] }>('/jobs', authToken),
         apiFetch<{ profile?: Partial<ProfileData> & { fullName?: string } }>('/me/profile', authToken).catch(() => ({})),
         apiFetch<{ data?: Partial<PrivateData> }>('/me/data', authToken).catch(() => ({})),
         apiFetch<{ notifications?: NotificationItem[]; items?: NotificationItem[] }>('/me/notifications', authToken).catch(
@@ -386,11 +387,18 @@ function JobMamaShell() {
         apiFetch<{ settings?: Partial<NotifSettings> }>('/me/notification-settings', authToken).catch(() => ({})),
       ]);
 
-      const jobList = Array.isArray(jobsRes)
+      const rawJobList = Array.isArray(jobsRes)
         ? jobsRes
-        : Array.isArray(jobsRes?.jobs)
-          ? jobsRes.jobs
-          : [];
+        : Array.isArray(jobsRes?.items)
+          ? jobsRes.items
+          : Array.isArray(jobsRes?.jobs)
+            ? jobsRes.jobs
+            : [];
+      const jobList = rawJobList.map((r) => ({
+        ...r,
+        source_url: r.source_url || r.id || '',
+        organization: r.organization || r.org || '',
+      }));
       setJobs(jobList);
       void AsyncStorage.setItem(CACHE_JOBS_KEY, JSON.stringify(jobList.slice(0, 600)));
 
@@ -790,8 +798,7 @@ function JobMamaShell() {
   };
 
   const subRouteTitle: Record<Exclude<SubRoute, null>, [string, string]> = {
-    কুইজ: ['ডেইলি কুইজ ও মডেল টেস্ট', 'Daily Quiz & Leaderboard'],
-    ভাইভা: ['AI মক ভাইভা বোর্ড', 'AI Mock Viva'],
+    রিলস: ['স্টাডি রিলস', 'Study Reels'],
     মেন্টর: ['AI ক্যারিয়ার মেন্টর', 'AI Career Mentor'],
     ক্যালেন্ডার: ['পরীক্ষা ক্যালেন্ডার', 'Exam Calendar'],
     নোটিফিকেশন: ['নোটিফিকেশন ও অ্যালার্ট', 'Notifications & Alerts'],
@@ -868,8 +875,15 @@ function JobMamaShell() {
 
       {/* Main Content Viewport */}
       <View style={{ flex: 1 }}>
-        {subRoute === 'কুইজ' && <QuizScreen token={token} userName={user.name || 'Learner'} theme={theme} lang={lang} />}
-        {subRoute === 'ভাইভা' && <MentorScreen token={token} theme={theme} lang={lang} initialMode="viva" />}
+        {subRoute === 'রিলস' && (
+          <ReelsScreen
+            token={token}
+            onOpenAcademy={() => {
+              setSubRoute(null);
+              setTab('Academy');
+            }}
+          />
+        )}
         {subRoute === 'মেন্টর' && <MentorScreen token={token} theme={theme} lang={lang} initialMode="mentor" />}
         {subRoute === 'ক্যালেন্ডার' && <CalendarScreen token={token} theme={theme} lang={lang} />}
         {subRoute === 'ভল্ট' && (
@@ -1170,12 +1184,13 @@ function JobMamaShell() {
                 style={{ marginBottom: 12 }}
               >
                 {[
-                  { icon: Trophy, fg: '#4F46E5', bg: theme.primarySoft, bn: 'ডেইলি কুইজ ও ভাইভা', en: 'Daily Quiz', act: () => setSubRoute('কুইজ') },
-                  { icon: Mic, fg: '#7C3AED', bg: theme.violetBg, bn: 'AI মক ভাইভা', en: 'AI Mock Viva', act: () => setSubRoute('ভাইভা') },
+                  { icon: Film, fg: '#059669', bg: theme.successBg, bn: 'স্টাডি রিলস (৫০/দিন)', en: 'Study Reels', act: () => setSubRoute('রিলস') },
+                  { icon: Trophy, fg: '#4F46E5', bg: theme.primarySoft, bn: 'প্র্যাকটিস ও কুইজ', en: 'Practice & Quiz', act: () => setTab('প্র্যাকটিস') },
+                  { icon: Mic, fg: '#7C3AED', bg: theme.violetBg, bn: 'AI ভয়েস ভাইভা', en: 'AI Voice Viva', act: () => setTab('ভাইভা') },
                   { icon: Newspaper, fg: '#0284C7', bg: theme.skyBg, bn: 'আজকের পত্রিকা', en: 'Newspapers', act: () => setTab('পত্রিকা') },
                   { icon: GraduationCap, fg: '#059669', bg: theme.successBg, bn: 'JobMama Academy', en: 'Academy', act: () => setTab('Academy') },
                   { icon: CalendarCheck, fg: '#D97706', bg: theme.warningBg, bn: 'পরীক্ষা ক্যালেন্ডার', en: 'Exam Calendar', act: () => setSubRoute('ক্যালেন্ডার') },
-                  { icon: Lock, fg: '#0F172A', bg: theme.chipBg, bn: 'পাসওয়ার্ড ভল্ট', en: 'Password Vault', act: () => setSubRoute('ভল্ট') },
+                  { icon: Lock, fg: '#334155', bg: theme.chipBg, bn: 'পাসওয়ার্ড ভল্ট', en: 'Password Vault', act: () => setSubRoute('ভল্ট') },
                 ].map((q, i) => {
                   const Icon = q.icon;
                   return (
@@ -1474,15 +1489,38 @@ function JobMamaShell() {
           </View>
         )}
 
-        {/* ───────────── TAB 3: STUDY REELS ───────────── */}
-        {!subRoute && tab === 'রিলস' && (
-          <ReelsScreen token={token} onOpenAcademy={() => setTab('Academy')} />
+        {/* ───────────── TAB 3: JOBMAMA ACADEMY ───────────── */}
+        {!subRoute && tab === 'Academy' && (
+          <AcademyScreen
+            token={token}
+            theme={theme}
+            lang={lang}
+            onStartPractice={(exId, ndId, title) => {
+              setPracticePreset({ examId: exId, nodeId: ndId, title });
+              setTab('প্র্যাকটিস');
+            }}
+          />
         )}
 
-        {/* ───────────── TAB 4: JOBMAMA ACADEMY ───────────── */}
-        {!subRoute && tab === 'Academy' && <AcademyScreen token={token} />}
+        {/* ───────────── TAB 4: PRACTICE, MODEL TEST & DAILY QUIZ ───────────── */}
+        {!subRoute && tab === 'প্র্যাকটিস' && (
+          <QuizScreen
+            token={token}
+            userName={user.name || 'Learner'}
+            theme={theme}
+            lang={lang}
+            presetExamId={practicePreset?.examId}
+            presetNodeId={practicePreset?.nodeId}
+            presetTopicTitle={practicePreset?.title}
+          />
+        )}
 
-        {/* ───────────── TAB 5: NEWSPAPER LIBRARY ───────────── */}
+        {/* ───────────── TAB 5: AI VOICE MOCK VIVA ───────────── */}
+        {!subRoute && tab === 'ভাইভা' && (
+          <MentorScreen token={token} theme={theme} lang={lang} initialMode="viva" />
+        )}
+
+        {/* ───────────── TAB 6: NEWSPAPER LIBRARY ───────────── */}
         {!subRoute && tab === 'পত্রিকা' && <NewspapersScreen token={token} theme={theme} lang={lang} />}
       </View>
 
@@ -1501,8 +1539,9 @@ function JobMamaShell() {
           [
             { id: 'হোম' as const, bn: 'হোম', en: 'Home', Icon: Home },
             { id: 'চাকরি' as const, bn: 'চাকরি', en: 'Jobs', Icon: Search },
-            { id: 'রিলস' as const, bn: 'রিলস', en: 'Reels', Icon: Film },
             { id: 'Academy' as const, bn: 'Academy', en: 'Academy', Icon: GraduationCap },
+            { id: 'প্র্যাকটিস' as const, bn: 'প্র্যাকটিস', en: 'Practice', Icon: Trophy },
+            { id: 'ভাইভা' as const, bn: 'ভাইভা', en: 'Viva', Icon: Mic },
             { id: 'পত্রিকা' as const, bn: 'পত্রিকা', en: 'Papers', Icon: Newspaper },
           ] as const
         ).map((item) => {
@@ -1559,9 +1598,9 @@ function JobMamaShell() {
                 { Icon: Bookmark, bn: 'সংরক্ষিত চাকরি', en: 'Saved Jobs', act: () => openPage('চাকরি', null, 'saved') },
                 { Icon: BriefcaseBusiness, bn: 'আবেদন ট্র্যাকার', en: 'Application Tracker', act: () => openPage('চাকরি', null, 'applications') },
                 { Icon: GraduationCap, bn: 'JobMama Academy (ফ্রি)', en: 'JobMama Academy', act: () => openPage('Academy') },
-                { Icon: Film, bn: 'স্টাডি রিলস', en: 'Study Reels', act: () => openPage('রিলস') },
-                { Icon: Trophy, bn: 'ডেইলি কুইজ ও লিডারবোর্ড', en: 'Daily Quiz & Leaderboard', act: () => openPage(undefined, 'কুইজ') },
-                { Icon: Mic, bn: 'AI মক ভাইভা বোর্ড', en: 'AI Mock Viva', act: () => openPage(undefined, 'ভাইভা') },
+                { Icon: Trophy, bn: 'প্র্যাকটিস, কুইজ ও লিডারবোর্ড', en: 'Practice & Quiz', act: () => openPage('প্র্যাকটিস') },
+                { Icon: Mic, bn: 'AI ভয়েস মক ভাইভা', en: 'AI Voice Viva', act: () => openPage('ভাইভা') },
+                { Icon: Film, bn: 'স্টাডি রিলস (৫০/দিন)', en: 'Study Reels', act: () => openPage(undefined, 'রিলস') },
                 { Icon: Sparkles, bn: 'AI ক্যারিয়ার মেন্টর', en: 'AI Career Mentor', act: () => openPage(undefined, 'মেন্টর') },
                 { Icon: Newspaper, bn: 'আজকের পত্রিকা লাইব্রেরি', en: 'Newspaper Library', act: () => openPage('পত্রিকা') },
                 { Icon: CalendarCheck, bn: 'পরীক্ষা ক্যালেন্ডার', en: 'Exam Calendar', act: () => openPage(undefined, 'ক্যালেন্ডার') },
@@ -1700,10 +1739,7 @@ function JobMamaShell() {
                   <Pressable
                     onPress={() => {
                       const raw = selectedJob.circular_url || selectedJob.source_url;
-                      const viewer = raw.toLowerCase().endsWith('.pdf')
-                        ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(raw)}`
-                        : raw;
-                      setCircularUrl(viewer);
+                      setCircularUrl(raw);
                     }}
                     style={[styles.secondaryCta, { backgroundColor: theme.primarySoft }]}
                   >
@@ -1735,11 +1771,21 @@ function JobMamaShell() {
           </View>
           {circularUrl && (
             <WebView
-              source={{ uri: circularUrl }}
+              originWhitelist={['*']}
+              source={
+                circularUrl.toLowerCase().endsWith('.pdf')
+                  ? {
+                      baseUrl: 'https://jobmama.pages.dev',
+                      html: pdfJsReaderHtml(circularUrl, selectedJob?.title || 'Circular'),
+                    }
+                  : { uri: circularUrl }
+              }
               style={{ flex: 1 }}
               scalesPageToFit
               builtInZoomControls
               displayZoomControls={false}
+              javaScriptEnabled
+              domStorageEnabled
             />
           )}
         </View>
@@ -2013,9 +2059,9 @@ const styles = StyleSheet.create({
   modePill: { paddingHorizontal: 13, paddingVertical: 7, borderRadius: 18, marginRight: 8 },
   sectorChip: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 14, borderWidth: 1, marginRight: 7 },
 
-  bottomBar: { flexDirection: 'row', borderTopWidth: 1, paddingTop: 7, paddingHorizontal: 6 },
-  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  tabPill: { paddingHorizontal: 15, paddingVertical: 4, borderRadius: 16 },
+  bottomBar: { flexDirection: 'row', borderTopWidth: 1, paddingTop: 6, paddingHorizontal: 2 },
+  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  tabPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 14 },
 
   drawerOverlay: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(15, 23, 42, 0.52)' },
   drawerSheet: { width: '78%', maxWidth: 315, paddingHorizontal: 16 },

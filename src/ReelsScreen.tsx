@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { apiFetch, bnNum, todayDhakaIso } from './api';
+import { youtubeEmbedHtml } from './mediaHtml';
 
 type ReelItem = {
   id: string;
@@ -202,11 +203,17 @@ export function ReelsScreen({ token, onOpenAcademy }: { token: string; onOpenAca
                   {isActive && !paused ? (
                     <WebView
                       key={`${item.id}-${muted ? 'm' : 'u'}`}
-                      source={{ uri: `https://www.youtube.com/embed/${item.video_id}?autoplay=1&mute=${muted ? 1 : 0}&loop=1&playlist=${item.video_id}&rel=0&playsinline=1` }}
+                      originWhitelist={['*']}
+                      source={{
+                        baseUrl: 'https://jobmama.pages.dev',
+                        html: youtubeEmbedHtml(item.video_id, { autoplay: true, mute: muted, loop: true }),
+                      }}
                       style={{ flex: 1, backgroundColor: '#000' }}
                       allowsInlineMediaPlayback
+                      allowsFullscreenVideo
                       mediaPlaybackRequiresUserAction={false}
                       javaScriptEnabled
+                      domStorageEnabled
                     />
                   ) : (
                     <Image source={{ uri: item.thumbnail }} style={{ flex: 1, resizeMode: 'cover' }} />
