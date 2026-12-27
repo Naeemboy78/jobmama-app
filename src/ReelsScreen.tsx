@@ -245,7 +245,7 @@ export function ReelsScreen({ token, onOpenAcademy }: { token: string; onOpenAca
 }
 
 const s = StyleSheet.create({
-  wrap: { gap: 10 },
+  wrap: { flex: 1, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, gap: 10 },
   headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   heading: { fontSize: 20, fontWeight: '800', color: '#092B55' },
   sub: { fontSize: 12, color: '#64748B' },

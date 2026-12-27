@@ -1,21 +1,88 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   BackHandler,
   Image,
   Linking,
+  Modal,
   Platform,
   Pressable,
-  SafeAreaView,
+  RefreshControl,
+  ScrollView,
+  Share,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
   View,
 } from 'react-native';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
+import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
-import { WebView, type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
-import { API_URL, WEB_URL } from './src/api';
+import { WebView } from 'react-native-webview';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowUpRight,
+  Bell,
+  Bookmark,
+  BriefcaseBusiness,
+  Building2,
+  CalendarCheck,
+  CheckCircle2,
+  ClipboardList,
+  ExternalLink,
+  Film,
+  Filter,
+  Flame,
+  GraduationCap,
+  Heart,
+  Home,
+  Lock,
+  LogOut,
+  Menu,
+  Mic,
+  Moon,
+  Newspaper,
+  Plus,
+  RefreshCw,
+  Search,
+  Share2,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Target,
+  Trash2,
+  Trophy,
+  UserRound,
+  X,
+} from 'lucide-react-native';
+import {
+  blankProfile,
+  classifyJob,
+  normalizeProfile,
+  type EducationLevel,
+  type ProfileData,
+} from '../src/profileModel';
+import { GENERAL_EDUCATION_LEVELS } from '../src/qualificationCatalog';
+import { apiFetch, bnNum, getGreeting, todayDhakaIso } from './src/api';
+import { AuthScreen, ProfileSetupScreen, SplashScreenView, type AuthUser } from './src/AuthScreen';
+import { AcademyScreen } from './src/AcademyScreen';
+import { ReelsScreen } from './src/ReelsScreen';
+import {
+  AdminScreen,
+  CalendarScreen,
+  MentorScreen,
+  NewspapersScreen,
+  QuizScreen,
+  VaultScreen,
+  type VaultItem,
+} from './src/ExtrasScreens';
+import { DARK_THEME, LIGHT_THEME, tr, type Lang } from './src/theme';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -29,294 +96,1968 @@ Notifications.setNotificationHandler({
   }),
 });
 
-const INJECTED_BRIDGE_JS = `
-(function() {
-  if (window.__jmBridgeInstalled) return;
-  window.__jmBridgeInstalled = true;
+const TOKEN_KEY = 'jobmama-session-token';
+const THEME_KEY = 'jobmama-theme-dark';
+const LANG_KEY = 'jobmama-lang';
+const CACHE_JOBS_KEY = 'jobmama-cache-jobs-v3';
+const SEEN_NOTIF_KEY = 'jobmama-seen-notifs-v1';
 
-  var lastToken = null;
-  function syncToken() {
-    try {
-      var tok = localStorage.getItem('cs-auth-token') || '';
-      if (tok !== lastToken) {
-        lastToken = tok;
-        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'AUTH_TOKEN', token: tok }));
+type TabId = 'হোম' | 'চাকরি' | 'রিলস' | 'Academy' | 'পত্রিকা';
+type SubRoute =
+  | null
+  | 'কুইজ'
+  | 'ভাইভা'
+  | 'মেন্টর'
+  | 'ক্যালেন্ডার'
+  | 'নোটিফিকেশন'
+  | 'প্রোফাইল'
+  | 'ভল্ট'
+  | 'অ্যাডমিন';
+
+type JobViewMode = 'all' | 'eligible' | 'saved' | 'applications';
+
+type ApiJobRow = {
+  id?: string;
+  title: string;
+  organization?: string;
+  org?: string;
+  category?: string;
+  kind?: string;
+  location?: string;
+  district?: string;
+  salary_text?: string;
+  salary?: string;
+  vacancies?: string | number | null;
+  deadline?: string | null;
+  published_at?: string | null;
+  source_url: string;
+  source_name?: string;
+  circular_url?: string | null;
+  application_url?: string | null;
+  apply_url?: string | null;
+  verification_status?: string | null;
+  verified?: boolean;
+  job_grade?: number | null;
+  minimum_age?: number | null;
+  maximum_age?: number | null;
+  employment_type?: string | null;
+  requirements_json?: string | null;
+};
+
+type NotificationItem = {
+  id: string;
+  title: string;
+  body: string;
+  job_url?: string | null;
+  source_url?: string | null;
+  category?: string;
+  read_at?: number | null;
+  created_at: number;
+};
+
+type TrackedApp = {
+  id: string;
+  title: string;
+  org?: string;
+  organization?: string;
+  sourceUrl?: string;
+  source_url?: string;
+  status: string;
+  dateApplied: string;
+};
+
+type PrivateData = {
+  savedJobUrls: string[];
+  applications: TrackedApp[];
+  reminders: unknown[];
+  vault: VaultItem[];
+  customJobs: unknown[];
+  readNotices: boolean;
+};
+
+const EMPTY_PRIVATE: PrivateData = {
+  savedJobUrls: [],
+  applications: [],
+  reminders: [],
+  vault: [],
+  customJobs: [],
+  readNotices: false,
+};
+
+type NotifSettings = {
+  frequency: 'instant' | 'daily';
+  quietHours: { enabled: boolean; start: string; end: string };
+  channels: { inApp: boolean; browserPush: boolean; email: boolean };
+  categories: Record<string, boolean>;
+};
+
+const DEFAULT_NOTIF_SETTINGS: NotifSettings = {
+  frequency: 'instant',
+  quietHours: { enabled: true, start: '22:00', end: '07:00' },
+  channels: { inApp: true, browserPush: true, email: false },
+  categories: {
+    government: true,
+    bank: true,
+    private: true,
+    ngo: true,
+    deadline: true,
+    exam: true,
+  },
+};
+
+function inferCategory(row: ApiJobRow): string {
+  const raw = `${row.category || ''} ${row.kind || ''} ${row.title || ''} ${row.organization || ''}`.toLowerCase();
+  if (/bank|ব্যাংক/.test(raw)) return 'bank';
+  if (/ngo|এনজিও|brac|asa|যুব/.test(raw)) return 'ngo';
+  if (/university|বিশ্ববিদ্যালয়/.test(raw)) return 'university';
+  if (/teacher|শিক্ষক|ntrca|প্রাথমিক/.test(raw)) return 'teaching';
+  if (/software|developer|engineer|আইটি|\bit\b/.test(raw)) return 'it';
+  if (/বেসরকারি|private/.test(row.kind || '')) return 'private';
+  return 'government';
+}
+
+function daysUntil(iso?: string | null): number | null {
+  if (!iso) return null;
+  const ms = new Date(`${iso.slice(0, 10)}T23:59:59+06:00`).getTime() - Date.now();
+  return Math.ceil(ms / 86400000);
+}
+
+function JobMamaShell() {
+  const insets = useSafeAreaInsets();
+  const topPad = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 4 : 6);
+  const botPad = Math.max(insets.bottom, Platform.OS === 'android' ? 10 : 4);
+
+  const [booting, setBooting] = useState(true);
+  const [dark, setDark] = useState(false);
+  const [lang, setLang] = useState<Lang>('bn');
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [needsSetup, setNeedsSetup] = useState(false);
+
+  const [tab, setTab] = useState<TabId>('হোম');
+  const [subRoute, setSubRoute] = useState<SubRoute>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [homeFeedTab, setHomeFeedTab] = useState<'matches' | 'deadlines'>('matches');
+
+  const [jobs, setJobs] = useState<ApiJobRow[]>([]);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobsError, setJobsError] = useState(false);
+  const [profile, setProfile] = useState<ProfileData>(() => blankProfile);
+  const [privateData, setPrivateData] = useState<PrivateData>(EMPTY_PRIVATE);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifSettings, setNotifSettings] = useState<NotifSettings>(DEFAULT_NOTIF_SETTINGS);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Jobs tab states
+  const [heroSearch, setHeroSearch] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [jobViewMode, setJobViewMode] = useState<JobViewMode>('all');
+  const [catFilter, setCatFilter] = useState('all');
+  const [districtFilter, setDistrictFilter] = useState('');
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [selectedJob, setSelectedJob] = useState<ApiJobRow | null>(null);
+  const [circularUrl, setCircularUrl] = useState<string | null>(null);
+
+  // Add education sheet
+  const [eduModalOpen, setEduModalOpen] = useState(false);
+  const [newEduLevel, setNewEduLevel] = useState<EducationLevel>('bachelors');
+  const [newEduGpa, setNewEduGpa] = useState('');
+  const [newEduSubj, setNewEduSubj] = useState('');
+  const [newEduYear, setNewEduYear] = useState('');
+
+  const theme = dark ? DARK_THEME : LIGHT_THEME;
+  const subRouteRef = useRef<SubRoute>(null);
+  subRouteRef.current = subRoute;
+
+  // Boot: restore theme, language, cached jobs, and verify saved session
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [savedDark, savedLang, savedToken, cachedJobs] = await Promise.all([
+          AsyncStorage.getItem(THEME_KEY),
+          AsyncStorage.getItem(LANG_KEY),
+          SecureStore.getItemAsync(TOKEN_KEY),
+          AsyncStorage.getItem(CACHE_JOBS_KEY),
+        ]);
+        if (savedDark === '1') setDark(true);
+        if (savedLang === 'en') setLang('en');
+        if (cachedJobs) {
+          const parsed = JSON.parse(cachedJobs);
+          if (Array.isArray(parsed)) setJobs(parsed);
+        }
+        if (savedToken) {
+          try {
+            const me = await apiFetch<AuthUser>('/me', savedToken);
+            if (me?.id) {
+              setToken(savedToken);
+              setUser(me);
+            } else {
+              await SecureStore.deleteItemAsync(TOKEN_KEY);
+            }
+          } catch (e: any) {
+            if (e?.status === 401 || e?.status === 403) {
+              await SecureStore.deleteItemAsync(TOKEN_KEY);
+            }
+          }
+        }
+      } finally {
+        setTimeout(() => setBooting(false), 550);
       }
-    } catch (e) {}
-  }
+    })();
+  }, []);
 
-  // Intercept Google Sign-In iframe/popup/button attempts if Google blocks WebView user-agent
-  window.addEventListener('message', function(ev) {
-    try {
-      if (typeof ev.data === 'string' && ev.data.indexOf('disallowed_useragent') !== -1) {
-        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'OPEN_GOOGLE_AUTH' }));
-      }
-    } catch (e) {}
-  });
-
-  // Expose helper for website or fallback trigger
-  window.__jmOpenGoogleAuth = function() {
-    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'OPEN_GOOGLE_AUTH' }));
-  };
-
-  setInterval(syncToken, 1500);
-  syncToken();
-})();
-true;
-`;
-
-export default function App() {
-  const webRef = useRef<any>(null);
-  const [currentUrl, setCurrentUrl] = useState(WEB_URL);
-  const [canGoBack, setCanGoBack] = useState(false);
-  const [firstLoad, setFirstLoad] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [sessionToken, setSessionToken] = useState<string>('');
-  const [pushToken, setPushToken] = useState<string>('');
-  const googleAuthActiveRef = useRef(false);
-
-  // Android Hardware Back Button -> WebView goBack
+  // Android Hardware Back Button
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (canGoBack && webRef.current) {
-        webRef.current.goBack();
+      if (drawerOpen) {
+        setDrawerOpen(false);
+        return true;
+      }
+      if (circularUrl) {
+        setCircularUrl(null);
+        return true;
+      }
+      if (selectedJob) {
+        setSelectedJob(null);
+        return true;
+      }
+      if (subRouteRef.current) {
+        setSubRoute(null);
+        return true;
+      }
+      if (tab !== 'হোম') {
+        setTab('হোম');
         return true;
       }
       return false;
     });
     return () => sub.remove();
-  }, [canGoBack]);
+  }, [circularUrl, drawerOpen, selectedJob, tab]);
 
-  // Request notification permissions and get Expo Push Token
+  // Android Notification Permissions & Channel
   useEffect(() => {
+    if (!token) return;
     void (async () => {
       try {
         if (Platform.OS === 'android') {
           await Notifications.setNotificationChannelAsync('jobmama-alerts', {
-            name: 'JobMama Job & Exam Alerts',
+            name: 'JobMama Job Matches',
             importance: Notifications.AndroidImportance.HIGH,
             sound: 'default',
           });
         }
-        const { status: existing } = await Notifications.getPermissionsAsync();
-        let finalStatus = existing;
-        if (existing !== 'granted') {
-          const req = await Notifications.requestPermissionsAsync();
-          finalStatus = req.status;
+        const { status } = await Notifications.getPermissionsAsync();
+        if (status !== 'granted') {
+          await Notifications.requestPermissionsAsync();
         }
-        if (finalStatus !== 'granted') return;
-        const tok = await Notifications.getExpoPushTokenAsync().catch(() => null);
-        if (tok?.data) setPushToken(tok.data);
       } catch {
-        // Ignore on devices without Play Services
+        /* ignore */
       }
     })();
-  }, []);
+  }, [token]);
 
-  // Sync push token with backend whenever WebView sessionToken changes
-  useEffect(() => {
-    if (!pushToken) return;
-    if (sessionToken) {
-      void fetch(`${API_URL}/me/mobile-push-token`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
-        },
-        body: JSON.stringify({ token: pushToken, platform: Platform.OS, appVersion: '1.0.0' }),
-      }).catch(() => {});
-    }
-  }, [sessionToken, pushToken]);
-
-  // Deep link when user taps a push notification
+  // Notification tap deep-linking
   useEffect(() => {
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data as { jobUrl?: string } | undefined;
       if (data?.jobUrl) {
-        const target = `${WEB_URL}/?job=${encodeURIComponent(data.jobUrl)}`;
-        setCurrentUrl(target);
-        webRef.current?.injectJavaScript(`window.location.href = ${JSON.stringify(target)}; true;`);
-      }
-    });
-    return () => sub.remove();
-  }, []);
-
-  const launchGoogleAuth = useCallback(async () => {
-    if (googleAuthActiveRef.current) return;
-    googleAuthActiveRef.current = true;
-    setAuthBusy(true);
-    try {
-      const res = await WebBrowser.openAuthSessionAsync(`${WEB_URL}/?mobile_auth=1`, 'jobmama://auth');
-      if (res.type === 'success' && res.url) {
-        const query = res.url.split('?')[1] || '';
-        const params = new URLSearchParams(query);
-        const token = params.get('token');
-        if (token && webRef.current) {
-          setSessionToken(token);
-          webRef.current.injectJavaScript(`
-            try {
-              localStorage.setItem('cs-auth-token', ${JSON.stringify(token)});
-              window.location.href = ${JSON.stringify(WEB_URL + '/')};
-            } catch (e) {}
-            true;
-          `);
+        const hit = jobs.find((j) => j.source_url === data.jobUrl);
+        if (hit) {
+          setSelectedJob(hit);
+          return;
         }
       }
+      setSubRoute('নোটিফিকেশন');
+    });
+    return () => sub.remove();
+  }, [jobs]);
+
+  const loadAllData = useCallback(async (authToken: string) => {
+    setJobsLoading(true);
+    setJobsError(false);
+    try {
+      const [jobsRes, profRes, dataRes, notifRes, setRes] = await Promise.all([
+        apiFetch<ApiJobRow[] | { jobs?: ApiJobRow[] }>('/jobs', authToken),
+        apiFetch<{ profile?: Partial<ProfileData> & { fullName?: string } }>('/me/profile', authToken).catch(() => ({})),
+        apiFetch<{ data?: Partial<PrivateData> }>('/me/data', authToken).catch(() => ({})),
+        apiFetch<{ notifications?: NotificationItem[]; items?: NotificationItem[] }>('/me/notifications', authToken).catch(
+          () => ({})
+        ),
+        apiFetch<{ settings?: Partial<NotifSettings> }>('/me/notification-settings', authToken).catch(() => ({})),
+      ]);
+
+      const jobList = Array.isArray(jobsRes)
+        ? jobsRes
+        : Array.isArray(jobsRes?.jobs)
+          ? jobsRes.jobs
+          : [];
+      setJobs(jobList);
+      void AsyncStorage.setItem(CACHE_JOBS_KEY, JSON.stringify(jobList.slice(0, 600)));
+
+      if (profRes && 'profile' in profRes && profRes.profile) {
+        const normalized = normalizeProfile(profRes.profile);
+        setProfile(normalized);
+        if (profRes.profile.fullName?.trim()) {
+          setUser((u) => (u ? { ...u, name: profRes.profile!.fullName!.trim() } : u));
+        }
+        if (!normalized.education?.length && !normalized.district) {
+          setNeedsSetup(true);
+        }
+      }
+
+      if (dataRes && 'data' in dataRes && dataRes.data) {
+        setPrivateData({
+          ...EMPTY_PRIVATE,
+          ...dataRes.data,
+          savedJobUrls: Array.isArray(dataRes.data.savedJobUrls) ? dataRes.data.savedJobUrls : [],
+          applications: Array.isArray(dataRes.data.applications) ? dataRes.data.applications : [],
+          vault: Array.isArray(dataRes.data.vault) ? dataRes.data.vault : [],
+        });
+      }
+
+      const nList =
+        notifRes && 'notifications' in notifRes && Array.isArray(notifRes.notifications)
+          ? notifRes.notifications
+          : notifRes && 'items' in notifRes && Array.isArray(notifRes.items)
+            ? notifRes.items
+            : [];
+      setNotifications(nList);
+
+      // Fire local Android notification for newly arrived unread job alerts
+      const unread = nList.filter((n) => !n.read_at);
+      if (unread.length > 0) {
+        const seenRaw = await AsyncStorage.getItem(SEEN_NOTIF_KEY);
+        const seen = new Set<string>(seenRaw ? JSON.parse(seenRaw) : []);
+        const fresh = unread.filter((n) => !seen.has(n.id));
+        if (fresh.length > 0) {
+          for (const item of fresh.slice(0, 2)) {
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: item.title,
+                body: item.body,
+                data: { jobUrl: item.job_url || item.source_url || '' },
+              },
+              trigger: null,
+            }).catch(() => {});
+          }
+          fresh.forEach((n) => seen.add(n.id));
+          await AsyncStorage.setItem(SEEN_NOTIF_KEY, JSON.stringify([...seen].slice(-200)));
+        }
+      }
+
+      if (setRes && 'settings' in setRes && setRes.settings) {
+        setNotifSettings((prev) => ({
+          ...prev,
+          ...setRes.settings,
+          quietHours: { ...prev.quietHours, ...(setRes.settings?.quietHours || {}) },
+          channels: { ...prev.channels, ...(setRes.settings?.channels || {}) },
+          categories: { ...prev.categories, ...(setRes.settings?.categories || {}) },
+        }));
+      }
+    } catch {
+      setJobsError(true);
     } finally {
-      googleAuthActiveRef.current = false;
-      setAuthBusy(false);
+      setJobsLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
-  const handleShouldStartLoad = useCallback(
-    (req: WebViewNavigation) => {
-      const url = req.url || '';
-      if (!url) return false;
+  useEffect(() => {
+    if (token) void loadAllData(token);
+  }, [token, loadAllData]);
 
-      // Intercept Google OAuth inside WebView so it never hits 403 disallowed_useragent
+  const handleAuthenticated = async (nextToken: string, nextUser: AuthUser, remember: boolean) => {
+    if (remember) {
+      await SecureStore.setItemAsync(TOKEN_KEY, nextToken);
+    }
+    setUser(nextUser);
+    setToken(nextToken);
+  };
+
+  const handleLogout = async () => {
+    setDrawerOpen(false);
+    if (token) {
+      await apiFetch('/auth/logout', token, { method: 'POST' }).catch(() => {});
+    }
+    await SecureStore.deleteItemAsync(TOKEN_KEY);
+    setToken(null);
+    setUser(null);
+    setSubRoute(null);
+    setTab('হোম');
+    setNeedsSetup(false);
+  };
+
+  // Exact Website `/me/profile` + `/me/job-matches` sync contract
+  const saveProfile = async (nextProfile: ProfileData, nextName?: string) => {
+    if (!token) return;
+    setProfile(nextProfile);
+    const fullName = (nextName ?? user?.name ?? '').trim();
+    if (fullName && user) setUser({ ...user, name: fullName });
+    await apiFetch('/me/profile', token, {
+      method: 'PUT',
+      body: JSON.stringify({ ...nextProfile, fullName: fullName || 'JobMama User' }),
+    });
+    if (jobs.length) {
+      await apiFetch('/me/job-matches', token, {
+        method: 'PUT',
+        body: JSON.stringify({
+          items: jobs.slice(0, 2000).map((j) => ({ job_url: j.source_url })),
+        }),
+      }).catch(() => {});
+      // Refresh notifications after matching
+      const notifRes = await apiFetch<{ notifications?: NotificationItem[] }>('/me/notifications', token).catch(() => null);
+      if (notifRes?.notifications) setNotifications(notifRes.notifications);
+    }
+    setNeedsSetup(false);
+  };
+
+  // Exact Website `/me/data` (`{ data: privateData }`) sync contract
+  const savePrivate = async (next: PrivateData) => {
+    setPrivateData(next);
+    if (!token) return;
+    await apiFetch('/me/data', token, {
+      method: 'PUT',
+      body: JSON.stringify({ data: next }),
+    }).catch(() => {});
+  };
+
+  const toggleSaveJob = (jobUrl: string) => {
+    const exists = privateData.savedJobUrls.includes(jobUrl);
+    const nextUrls = exists
+      ? privateData.savedJobUrls.filter((u) => u !== jobUrl)
+      : [jobUrl, ...privateData.savedJobUrls];
+    void savePrivate({ ...privateData, savedJobUrls: nextUrls });
+  };
+
+  const applyJob = (job: ApiJobRow) => {
+    const url = job.source_url;
+    if (!privateData.applications.some((a) => (a.sourceUrl || a.source_url) === url)) {
+      const nextApp: TrackedApp = {
+        id: url,
+        title: job.title,
+        org: job.organization || job.org || '',
+        sourceUrl: url,
+        source_url: url,
+        status: 'আগ্রহী',
+        dateApplied: todayDhakaIso(),
+      };
+      void savePrivate({ ...privateData, applications: [nextApp, ...privateData.applications] });
+    }
+    const target = job.application_url || job.apply_url || job.circular_url || job.source_url;
+    if (target) void Linking.openURL(target);
+  };
+
+  const toggleTheme = () => {
+    const next = !dark;
+    setDark(next);
+    void AsyncStorage.setItem(THEME_KEY, next ? '1' : '0');
+  };
+
+  const toggleLang = () => {
+    const next: Lang = lang === 'bn' ? 'en' : 'bn';
+    setLang(next);
+    void AsyncStorage.setItem(LANG_KEY, next);
+  };
+
+  const evaluatedJobs = useMemo(() => {
+    return jobs.map((j) => {
+      const cat = inferCategory(j);
+      const days = daysUntil(j.deadline);
+      const match = classifyJob(
+        {
+          title: j.title,
+          org: j.organization || j.org || '',
+          kind: j.kind || 'সরকারি',
+          location: j.location || j.district || 'বাংলাদেশ',
+          salary: j.salary_text || j.salary || '',
+          grade: j.job_grade ?? null,
+          minAge: j.minimum_age ?? null,
+          maxAge: j.maximum_age ?? null,
+          requirements: j.requirements_json || null,
+          employmentType: j.employment_type || undefined,
+        } as never,
+        profile
+      );
+      return { job: j, cat, days, match };
+    });
+  }, [jobs, profile]);
+
+  const matchedJobs = useMemo(
+    () =>
+      evaluatedJobs
+        .filter((x) => (x.days === null || x.days >= 0) && (x.match.status === 'eligible' || x.match.status === 'potential'))
+        .sort((a, b) => (a.match.status === 'eligible' ? 0 : 1) - (b.match.status === 'eligible' ? 0 : 1)),
+    [evaluatedJobs]
+  );
+
+  const todayIso = todayDhakaIso();
+  const todayPublishedCount = useMemo(
+    () => evaluatedJobs.filter((x) => (x.job.published_at || '').slice(0, 10) === todayIso).length,
+    [evaluatedJobs, todayIso]
+  );
+  const dueSoonJobs = useMemo(
+    () =>
+      evaluatedJobs
+        .filter((x) => x.days !== null && x.days >= 0)
+        .sort((a, b) => (a.days ?? 999) - (b.days ?? 999)),
+    [evaluatedJobs]
+  );
+  const dueIn7dCount = useMemo(
+    () => dueSoonJobs.filter((x) => (x.days ?? 99) <= 7).length,
+    [dueSoonJobs]
+  );
+
+  const filteredJobs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const df = districtFilter.trim().toLowerCase();
+    return evaluatedJobs.filter(({ job, cat, match }) => {
+      if (jobViewMode === 'eligible' && match.status !== 'eligible' && match.status !== 'potential') return false;
+      if (jobViewMode === 'saved' && !privateData.savedJobUrls.includes(job.source_url)) return false;
       if (
-        url.includes('accounts.google.com') ||
-        url.includes('accounts.youtube.com') ||
-        url.includes('mobile_auth=1')
+        jobViewMode === 'applications' &&
+        !privateData.applications.some((a) => (a.sourceUrl || a.source_url) === job.source_url)
       ) {
-        void launchGoogleAuth();
         return false;
       }
-
-      // Handle jobmama:// deep links
-      if (url.startsWith('jobmama://')) {
-        return false;
+      if (catFilter !== 'all' && cat !== catFilter) return false;
+      if (q) {
+        const hay = `${job.title} ${job.organization || ''} ${job.location || ''} ${job.salary_text || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
+      if (df && !(job.location || job.district || '').toLowerCase().includes(df)) return false;
+      return true;
+    });
+  }, [evaluatedJobs, jobViewMode, catFilter, searchQuery, districtFilter, privateData]);
 
-      // Allow JobMama website, API, and embedded YouTube players inside WebView
-      const isInternal =
-        url.startsWith(WEB_URL) ||
-        url.startsWith('https://chakri-sathi-api.') ||
-        url.startsWith('https://www.youtube.com/embed/') ||
-        url.startsWith('https://youtube.com/embed/') ||
-        url.startsWith('about:blank') ||
-        url.startsWith('blob:') ||
-        url.startsWith('data:');
+  const unreadCount = useMemo(() => notifications.filter((n) => !n.read_at).length, [notifications]);
 
-      if (isInternal) return true;
+  const profileCompletion = useMemo(() => {
+    let pts = 0;
+    if (user?.name?.trim()) pts += 25;
+    if (profile.birthDate?.trim()) pts += 20;
+    if (profile.district?.trim()) pts += 20;
+    if (profile.education?.length) pts += 25;
+    if (profile.skills?.trim() || profile.categories?.length) pts += 10;
+    return Math.min(100, pts);
+  }, [profile, user]);
 
-      // External links (Teletalk apply, PDF circulars, GitHub, etc.) open in system browser
-      void Linking.openURL(url);
-      return false;
-    },
-    [launchGoogleAuth]
-  );
+  // 1. Splash
+  if (booting) {
+    return (
+      <>
+        <StatusBar barStyle="light-content" backgroundColor="#1E1B4B" />
+        <SplashScreenView theme={theme} lang={lang} />
+      </>
+    );
+  }
 
-  const handleMessage = useCallback(
-    (event: WebViewMessageEvent) => {
-      try {
-        const msg = JSON.parse(event.nativeEvent.data) as { type?: string; token?: string };
-        if (msg.type === 'AUTH_TOKEN') {
-          const next = typeof msg.token === 'string' ? msg.token : '';
-          if (sessionToken && !next && pushToken) {
-            // User logged out inside WebView -> unregister mobile push token
-            void fetch(`${API_URL}/me/mobile-push-token`, {
-              method: 'DELETE',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${sessionToken}`,
-              },
-              body: JSON.stringify({ token: pushToken }),
-            }).catch(() => {});
-          }
-          setSessionToken(next);
-        } else if (msg.type === 'OPEN_GOOGLE_AUTH') {
-          void launchGoogleAuth();
-        }
-      } catch {
-        // ignore non-JSON messages
-      }
-    },
-    [launchGoogleAuth, pushToken, sessionToken]
-  );
+  // 2. Mandatory Startup Login
+  if (!token || !user) {
+    return (
+      <>
+        <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={theme.bg} />
+        <AuthScreen
+          theme={theme}
+          lang={lang}
+          dark={dark}
+          onToggleLang={toggleLang}
+          onToggleTheme={toggleTheme}
+          onAuthenticated={handleAuthenticated}
+        />
+      </>
+    );
+  }
 
-  return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+  // 3. First-time Profile Setup
+  if (needsSetup) {
+    return (
+      <>
+        <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={theme.bg} />
+        <ProfileSetupScreen
+          theme={theme}
+          lang={lang}
+          initialName={user.name || ''}
+          initialProfile={profile}
+          onSave={(p, nextName) => saveProfile(p, nextName)}
+          onSkip={() => setNeedsSetup(false)}
+        />
+      </>
+    );
+  }
 
-      {loadError ? (
-        <View style={styles.errorWrap}>
-          <Image source={require('./assets/jobmama-logo-transparent.png')} style={styles.logo} resizeMode="contain" />
-          <Text style={styles.errorTitle}>ইন্টারনেট সংযোগ পাওয়া যায়নি</Text>
-          <Text style={styles.errorSub}>আপনার ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।</Text>
-          <Pressable
-            onPress={() => {
-              setLoadError(false);
-              webRef.current?.reload();
-            }}
-            style={styles.retryBtn}
-          >
-            <Text style={styles.retryText}>আবার চেষ্টা করুন</Text>
+  const catLabel = (cat: string) => {
+    const map: Record<string, [string, string]> = {
+      government: ['সরকারি', 'Government'],
+      bank: ['ব্যাংক', 'Bank'],
+      private: ['বেসরকারি', 'Private'],
+      ngo: ['এনজিও', 'NGO'],
+      university: ['বিশ্ববিদ্যালয়', 'University'],
+      teaching: ['শিক্ষকতা', 'Teaching'],
+      it: ['আইটি', 'IT'],
+    };
+    const hit = map[cat];
+    return hit ? tr(lang, hit[0], hit[1]) : tr(lang, 'অন্যান্য', 'Other');
+  };
+
+  const matchBadge = (status: string) => {
+    if (status === 'eligible') return { text: tr(lang, 'যোগ্য', 'Eligible'), bg: theme.successBg, fg: theme.success };
+    if (status === 'potential') return { text: tr(lang, 'সম্ভাব্য', 'Possible'), bg: theme.warningBg, fg: theme.warning };
+    if (status === 'ineligible') return { text: tr(lang, 'অযোগ্য', 'Not Eligible'), bg: theme.dangerBg, fg: theme.danger };
+    return { text: tr(lang, 'শর্ত যাচাই করুন', 'Check Circular'), bg: theme.chipBg, fg: theme.textMuted };
+  };
+
+  const renderJobCard = (item: (typeof evaluatedJobs)[number]) => {
+    const { job, cat, days, match } = item;
+    const saved = privateData.savedJobUrls.includes(job.source_url);
+    const badge = matchBadge(match.status);
+    const isVerified = job.verification_status === 'VERIFIED' || Boolean(job.verified);
+
+    return (
+      <Pressable
+        key={job.source_url}
+        onPress={() => setSelectedJob(job)}
+        style={({ pressed }) => [
+          styles.jobCard,
+          { backgroundColor: theme.card, borderColor: theme.border, opacity: pressed ? 0.92 : 1 },
+        ]}
+      >
+        <View style={styles.jobCardHead}>
+          <View style={[styles.orgIconBox, { backgroundColor: theme.primarySoft }]}>
+            <Building2 size={19} color={theme.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+              <View style={[styles.pillMini, { backgroundColor: theme.primarySoft }]}>
+                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>{catLabel(cat)}</Text>
+              </View>
+              <View style={[styles.pillMini, { backgroundColor: badge.bg }]}>
+                <Text style={{ color: badge.fg, fontSize: 11, fontWeight: '800' }}>{badge.text}</Text>
+              </View>
+              {isVerified && (
+                <View style={[styles.pillMini, { backgroundColor: theme.successBg }]}>
+                  <Text style={{ color: theme.success, fontSize: 10, fontWeight: '800' }}>
+                    {tr(lang, 'যাচাইকৃত', 'Verified')}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Text style={[styles.jobTitle, { color: theme.text }]} numberOfLines={2}>
+              {job.title}
+            </Text>
+            <Text style={[styles.jobOrg, { color: theme.textMuted }]} numberOfLines={1}>
+              {job.organization || job.org || tr(lang, 'নিয়োগকারী প্রতিষ্ঠান', 'Organization')}
+            </Text>
+          </View>
+          <Pressable onPress={() => toggleSaveJob(job.source_url)} hitSlop={10} style={{ padding: 4 }}>
+            <Heart
+              size={20}
+              color={saved ? '#E11D48' : theme.textMuted}
+              fill={saved ? '#E11D48' : 'transparent'}
+            />
           </Pressable>
         </View>
-      ) : (
-        <WebView
-          ref={webRef}
-          source={{ uri: currentUrl }}
-          style={styles.webview}
-          javaScriptEnabled
-          domStorageEnabled
-          sharedCookiesEnabled
-          thirdPartyCookiesEnabled
-          allowsInlineMediaPlayback
-          mediaPlaybackRequiresUserAction={false}
-          allowFileAccess
-          scalesPageToFit
-          pullToRefreshEnabled
-          setSupportMultipleWindows={false}
-          injectedJavaScript={INJECTED_BRIDGE_JS}
-          onMessage={handleMessage}
-          onShouldStartLoadWithRequest={handleShouldStartLoad}
-          onNavigationStateChange={(nav: WebViewNavigation): void => {
-            setCanGoBack(nav.canGoBack);
-          }}
-          onLoadEnd={() => {
-            setFirstLoad(false);
-            setLoadError(false);
-          }}
-          onError={() => {
-            setFirstLoad(false);
-            setLoadError(true);
-          }}
-        />
-      )}
 
-      {(firstLoad || authBusy) && (
-        <View style={styles.splashOverlay}>
-          <Image source={require('./assets/jobmama-logo-transparent.png')} style={styles.logo} resizeMode="contain" />
-          <Text style={styles.splashTitle}>JobMama</Text>
-          <Text style={styles.splashSub}>
-            {authBusy ? 'Google সাইন-ইন সম্পন্ন হচ্ছে…' : 'আপনার ক্যারিয়ারের সঙ্গী'}
+        <View style={[styles.jobMetaFooter, { borderTopColor: theme.border }]}>
+          <Text style={{ color: theme.textSub, fontSize: 12, flex: 1 }} numberOfLines={1}>
+            📍 {job.location || 'বাংলাদেশ'} {job.vacancies ? `· পদ ${job.vacancies}` : ''}
           </Text>
-          <ActivityIndicator size="small" color="#155EEF" style={{ marginTop: 20 }} />
+          {days !== null && days >= 0 ? (
+            <Text
+              style={{
+                color: days <= 5 ? theme.danger : theme.primary,
+                fontSize: 12,
+                fontWeight: '800',
+              }}
+            >
+              ⏳ {bnNum(days, lang)} {tr(lang, 'দিন বাকি', 'd left')}
+            </Text>
+          ) : job.deadline ? (
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>{job.deadline}</Text>
+          ) : null}
         </View>
-      )}
-    </SafeAreaView>
+      </Pressable>
+    );
+  };
+
+  const openPage = (nextTab?: TabId, nextSub?: SubRoute, nextMode?: JobViewMode) => {
+    setDrawerOpen(false);
+    if (nextMode) setJobViewMode(nextMode);
+    if (nextSub !== undefined) setSubRoute(nextSub);
+    if (nextTab) {
+      setSubRoute(null);
+      setTab(nextTab);
+    }
+  };
+
+  const subRouteTitle: Record<Exclude<SubRoute, null>, [string, string]> = {
+    কুইজ: ['ডেইলি কুইজ ও মডেল টেস্ট', 'Daily Quiz & Leaderboard'],
+    ভাইভা: ['AI মক ভাইভা বোর্ড', 'AI Mock Viva'],
+    মেন্টর: ['AI ক্যারিয়ার মেন্টর', 'AI Career Mentor'],
+    ক্যালেন্ডার: ['পরীক্ষা ক্যালেন্ডার', 'Exam Calendar'],
+    নোটিফিকেশন: ['নোটিফিকেশন ও অ্যালার্ট', 'Notifications & Alerts'],
+    প্রোফাইল: ['প্রোফাইল ও যোগ্যতা', 'My Profile'],
+    ভল্ট: ['পাসওয়ার্ড ভল্ট', 'Password Vault'],
+    অ্যাডমিন: ['অ্যাডমিন ড্যাশবোর্ড', 'Admin Dashboard'],
+  };
+
+  return (
+    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+      <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={theme.card} translucent={false} />
+
+      {/* Screen-Friendly Safe Top Header */}
+      <View
+        style={[
+          styles.topHeader,
+          {
+            backgroundColor: theme.card,
+            borderBottomColor: theme.border,
+            paddingTop: topPad,
+          },
+        ]}
+      >
+        <View style={styles.topHeaderInner}>
+          {subRoute ? (
+            <Pressable onPress={() => setSubRoute(null)} style={styles.headerLeft} hitSlop={8}>
+              <ArrowLeft size={21} color={theme.primary} />
+              <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
+                {tr(lang, subRouteTitle[subRoute][0], subRouteTitle[subRoute][1])}
+              </Text>
+            </Pressable>
+          ) : (
+            <View style={styles.headerLeft}>
+              <Pressable
+                onPress={() => setDrawerOpen(true)}
+                style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
+              >
+                <Menu size={19} color={theme.text} />
+              </Pressable>
+              <Image source={require('./assets/jobmama-icon.png')} style={styles.headerLogo} />
+              <Text style={[styles.headerBrand, { color: theme.text }]}>JobMama</Text>
+            </View>
+          )}
+
+          <View style={styles.headerRight}>
+            <Pressable onPress={toggleTheme} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
+              {dark ? <Sun size={17} color={theme.warning} /> : <Moon size={17} color={theme.textSub} />}
+            </Pressable>
+            <Pressable onPress={toggleLang} style={[styles.iconBtn, { backgroundColor: theme.chipBg, paddingHorizontal: 10, width: 'auto' }]}>
+              <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>
+                {lang === 'bn' ? 'EN' : 'বাংলা'}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setSubRoute('নোটিফিকেশন')}
+              style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
+            >
+              <Bell size={17} color={theme.text} />
+              {unreadCount > 0 && (
+                <View style={styles.notifDot}>
+                  <Text style={styles.notifDotText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
+                </View>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={() => setSubRoute('প্রোফাইল')}
+              style={[styles.avatarBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.avatarBtnText}>{(user.name || 'J').trim()[0]?.toUpperCase()}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+
+      {/* Main Content Viewport */}
+      <View style={{ flex: 1 }}>
+        {subRoute === 'কুইজ' && <QuizScreen token={token} userName={user.name || 'Learner'} theme={theme} lang={lang} />}
+        {subRoute === 'ভাইভা' && <MentorScreen token={token} theme={theme} lang={lang} initialMode="viva" />}
+        {subRoute === 'মেন্টর' && <MentorScreen token={token} theme={theme} lang={lang} initialMode="mentor" />}
+        {subRoute === 'ক্যালেন্ডার' && <CalendarScreen token={token} theme={theme} lang={lang} />}
+        {subRoute === 'ভল্ট' && (
+          <VaultScreen
+            items={privateData.vault}
+            onSaveItems={(vault) => savePrivate({ ...privateData, vault })}
+            theme={theme}
+            lang={lang}
+          />
+        )}
+        {subRoute === 'অ্যাডমিন' && user.is_admin && <AdminScreen token={token} theme={theme} lang={lang} />}
+
+        {/* Notifications & Alert Preferences Screen */}
+        {subRoute === 'নোটিফিকেশন' && (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.secTitle, { color: theme.text }]}>
+                {tr(lang, 'আপনার নোটিফিকেশন', 'Your Notifications')}
+              </Text>
+              <Pressable
+                onPress={async () => {
+                  await apiFetch('/me/notifications/read-all', token, { method: 'POST' }).catch(() => {});
+                  setNotifications((p) => p.map((n) => ({ ...n, read_at: Date.now() / 1000 })));
+                }}
+              >
+                <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>
+                  {tr(lang, 'সব পঠিত করুন', 'Mark all read')}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardSubHead, { color: theme.text }]}>
+                {tr(lang, 'পার্সোনালাইজড জব অ্যালার্ট সেটিংস', 'Personalized Alert Preferences')}
+              </Text>
+              {([
+                ['government', 'সরকারি চাকরি অ্যালার্ট', 'Government Job Alerts'],
+                ['bank', 'ব্যাংক চাকরি অ্যালার্ট', 'Bank Job Alerts'],
+                ['private', 'বেসরকারি চাকরি অ্যালার্ট', 'Private Job Alerts'],
+                ['deadline', 'আবেদনের ডেডলাইন রিমাইন্ডার', 'Deadline Reminders'],
+                ['exam', 'পরীক্ষার সময়সূচি ও ফলাফল', 'Exam Dates & Results'],
+              ] as const).map(([k, bn, en]) => (
+                <View key={k} style={styles.toggleRow}>
+                  <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '600', flex: 1 }}>
+                    {tr(lang, bn, en)}
+                  </Text>
+                  <Switch
+                    value={notifSettings.categories[k] !== false}
+                    onValueChange={async (v) => {
+                      const next = { ...notifSettings, categories: { ...notifSettings.categories, [k]: v } };
+                      setNotifSettings(next);
+                      await apiFetch('/me/notification-settings', token, {
+                        method: 'PUT',
+                        body: JSON.stringify(next),
+                      }).catch(() => {});
+                    }}
+                    trackColor={{ false: theme.border, true: theme.primary }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+              ))}
+
+              <Pressable
+                onPress={async () => {
+                  await Notifications.scheduleNotificationAsync({
+                    content: {
+                      title: 'JobMama — যোগ্যতার চাকরি অ্যালার্ট সচল!',
+                      body: 'নতুন সার্কুলার আপনার প্রোফাইলের সাথে মিললে ঠিক এভাবেই নোটিফিকেশন পাবেন।',
+                    },
+                    trigger: null,
+                  }).catch(() => {});
+                  Alert.alert('JobMama', tr(lang, 'টেস্ট নোটিফিকেশন পাঠানো হয়েছে!', 'Test notification sent!'));
+                }}
+                style={[styles.primaryCta, { backgroundColor: theme.primary, marginTop: 10 }]}
+              >
+                <Bell size={15} color="#FFFFFF" />
+                <Text style={styles.primaryCtaText}>
+                  {tr(lang, 'টেস্ট নোটিফিকেশন চেক করুন', 'Send Test Notification')}
+                </Text>
+              </Pressable>
+            </View>
+
+            {notifications.length === 0 ? (
+              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border, alignItems: 'center', paddingVertical: 28 }]}>
+                <Bell size={26} color={theme.textMuted} />
+                <Text style={{ color: theme.textMuted, marginTop: 8 }}>
+                  {tr(lang, 'এখনো কোনো নোটিফিকেশন নেই।', 'No notifications yet.')}
+                </Text>
+              </View>
+            ) : (
+              notifications.map((n) => (
+                <Pressable
+                  key={n.id}
+                  onPress={() => {
+                    const target = n.job_url || n.source_url;
+                    if (target) {
+                      const hit = jobs.find((j) => j.source_url === target);
+                      if (hit) setSelectedJob(hit);
+                    }
+                  }}
+                  style={[
+                    styles.surfaceCard,
+                    {
+                      backgroundColor: n.read_at ? theme.card : theme.primarySoft,
+                      borderColor: n.read_at ? theme.border : theme.primary,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{n.title}</Text>
+                  <Text style={{ color: theme.textSub, fontSize: 13, marginTop: 4, lineHeight: 19 }}>{n.body}</Text>
+                </Pressable>
+              ))
+            )}
+          </ScrollView>
+        )}
+
+        {/* Profile & Education Screen */}
+        {subRoute === 'প্রোফাইল' && (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                <View style={[styles.bigAvatar, { backgroundColor: theme.primary }]}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 22, fontWeight: '900' }}>
+                    {(user.name || 'J').trim()[0]?.toUpperCase()}
+                  </Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.text, fontSize: 17, fontWeight: '900' }}>{user.name}</Text>
+                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>{user.email}</Text>
+                  <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800', marginTop: 4 }}>
+                    {tr(lang, `প্রোফাইল সম্পূর্ণতা ${bnNum(profileCompletion, lang)}%`, `Profile ${profileCompletion}% complete`)}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardSubHead, { color: theme.text }]}>
+                {tr(lang, 'ব্যক্তিগত তথ্য ও জেলা', 'Personal & Location Info')}
+              </Text>
+              <TextInput
+                value={user.name}
+                onChangeText={(v) => setUser((u) => (u ? { ...u, name: v } : u))}
+                placeholder={tr(lang, 'পূর্ণ নাম', 'Full Name')}
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+              <TextInput
+                value={profile.birthDate}
+                onChangeText={(v) => setProfile((p) => ({ ...p, birthDate: v }))}
+                placeholder={tr(lang, 'জন্মতারিখ (YYYY-MM-DD)', 'Birth Date (YYYY-MM-DD)')}
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+              <TextInput
+                value={profile.district}
+                onChangeText={(v) => setProfile((p) => ({ ...p, district: v }))}
+                placeholder={tr(lang, 'স্থায়ী জেলা (যেমন: ঢাকা)', 'District (e.g. Dhaka)')}
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+              <TextInput
+                value={profile.skills}
+                onChangeText={(v) => setProfile((p) => ({ ...p, skills: v }))}
+                placeholder={tr(lang, 'দক্ষতা (যেমন: MS Office, Typing, Python)', 'Skills')}
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+              <Pressable
+                onPress={async () => {
+                  await saveProfile(profile, user.name);
+                  Alert.alert('JobMama', tr(lang, 'প্রোফাইল ও জব ম্যাচিং সফলভাবে আপডেট হয়েছে!', 'Profile & job matches synced!'));
+                }}
+                style={[styles.primaryCta, { backgroundColor: theme.primary }]}
+              >
+                <CheckCircle2 size={16} color="#FFFFFF" />
+                <Text style={styles.primaryCtaText}>{tr(lang, 'প্রোফাইল সংরক্ষণ করুন', 'Save Profile')}</Text>
+              </Pressable>
+            </View>
+
+            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.cardSubHead, { color: theme.text, marginBottom: 0 }]}>
+                  {tr(lang, 'শিক্ষাগত যোগ্যতা', 'Education Records')}
+                </Text>
+                <Pressable
+                  onPress={() => setEduModalOpen(true)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                >
+                  <Plus size={15} color={theme.primary} />
+                  <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 13 }}>
+                    {tr(lang, 'নতুন যোগ করুন', 'Add Degree')}
+                  </Text>
+                </Pressable>
+              </View>
+              {(profile.education || []).length === 0 ? (
+                <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 10 }}>
+                  {tr(lang, 'শিক্ষাগত যোগ্যতা যোগ করলে অটো জব ম্যাচিং চালু হবে।', 'Add your degrees to unlock automatic job matching.')}
+                </Text>
+              ) : (
+                profile.education.map((ed, idx) => (
+                  <View key={ed.id || idx} style={[styles.eduRow, { borderTopColor: theme.border }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{ed.level.toUpperCase()}</Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
+                        {[ed.subject, ed.gpa ? `GPA ${ed.gpa}` : '', ed.passingYear].filter(Boolean).join(' · ')}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => {
+                        const next = { ...profile, education: profile.education.filter((_, i) => i !== idx) };
+                        void saveProfile(next, user.name);
+                      }}
+                    >
+                      <Trash2 size={16} color={theme.danger} />
+                    </Pressable>
+                  </View>
+                ))
+              )}
+            </View>
+
+            <Pressable
+              onPress={() => void handleLogout()}
+              style={[styles.logoutCardBtn, { backgroundColor: theme.dangerBg, borderColor: theme.danger }]}
+            >
+              <LogOut size={16} color={theme.danger} />
+              <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 14 }}>
+                {tr(lang, 'অ্যাকাউন্ট থেকে লগআউট করুন', 'Sign Out')}
+              </Text>
+            </Pressable>
+          </ScrollView>
+        )}
+
+        {/* ───────────── TAB 1: HOME DASHBOARD ───────────── */}
+        {!subRoute && tab === 'হোম' && (
+          <View style={{ flex: 1 }}>
+            <ScrollView
+              contentContainerStyle={[styles.scrollContent, { paddingBottom: 84 }]}
+              showsVerticalScrollIndicator={false}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={() => {
+                    setRefreshing(true);
+                    void loadAllData(token);
+                  }}
+                />
+              }
+            >
+              {/* Status & Greeting Strip */}
+              <View style={styles.headStrip}>
+                <View style={[styles.verifiedBadge, { backgroundColor: theme.primarySoft }]}>
+                  <ShieldCheck size={13} color={theme.primary} />
+                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>
+                    {getGreeting(lang)}, {(user.name || 'বন্ধু').split(' ')[0]}!
+                  </Text>
+                </View>
+                <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>
+                  {bnNum(jobs.length, lang)}
+                  {tr(lang, 'টি যাচাইকৃত চাকরি', ' verified jobs')}
+                </Text>
+              </View>
+
+              {/* Smart Search Pill */}
+              <View style={[styles.searchPill, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Search size={18} color={theme.textMuted} />
+                <TextInput
+                  value={heroSearch}
+                  onChangeText={setHeroSearch}
+                  onSubmitEditing={() => {
+                    setSearchQuery(heroSearch.trim());
+                    setJobViewMode('all');
+                    setTab('চাকরি');
+                  }}
+                  placeholder={tr(lang, 'পদ, ব্যাংক বা প্রতিষ্ঠান খুঁজুন…', 'Search post, bank or organization…')}
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.searchPillInput, { color: theme.text }]}
+                />
+                <Pressable
+                  onPress={() => {
+                    setSearchQuery(heroSearch.trim());
+                    setJobViewMode('all');
+                    setTab('চাকরি');
+                  }}
+                  style={[styles.searchGoBtn, { backgroundColor: theme.primary }]}
+                >
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
+                    {tr(lang, 'খুঁজুন', 'Search')}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {/* Horizontal Quick Feature Chips (All Website Tools) */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 9, paddingVertical: 4 }}
+                style={{ marginBottom: 12 }}
+              >
+                {[
+                  { icon: Trophy, fg: '#4F46E5', bg: theme.primarySoft, bn: 'ডেইলি কুইজ ও ভাইভা', en: 'Daily Quiz', act: () => setSubRoute('কুইজ') },
+                  { icon: Mic, fg: '#7C3AED', bg: theme.violetBg, bn: 'AI মক ভাইভা', en: 'AI Mock Viva', act: () => setSubRoute('ভাইভা') },
+                  { icon: Newspaper, fg: '#0284C7', bg: theme.skyBg, bn: 'আজকের পত্রিকা', en: 'Newspapers', act: () => setTab('পত্রিকা') },
+                  { icon: GraduationCap, fg: '#059669', bg: theme.successBg, bn: 'JobMama Academy', en: 'Academy', act: () => setTab('Academy') },
+                  { icon: CalendarCheck, fg: '#D97706', bg: theme.warningBg, bn: 'পরীক্ষা ক্যালেন্ডার', en: 'Exam Calendar', act: () => setSubRoute('ক্যালেন্ডার') },
+                  { icon: Lock, fg: '#0F172A', bg: theme.chipBg, bn: 'পাসওয়ার্ড ভল্ট', en: 'Password Vault', act: () => setSubRoute('ভল্ট') },
+                ].map((q, i) => {
+                  const Icon = q.icon;
+                  return (
+                    <Pressable
+                      key={i}
+                      onPress={q.act}
+                      style={[styles.quickChip, { backgroundColor: theme.card, borderColor: theme.border }]}
+                    >
+                      <View style={[styles.quickChipIcon, { backgroundColor: q.bg }]}>
+                        <Icon size={15} color={q.fg} />
+                      </View>
+                      <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>
+                        {lang === 'en' ? q.en : q.bn}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              {/* 2x2 KPI Stat Grid */}
+              <View style={styles.kpiGrid}>
+                <Pressable
+                  onPress={() => openPage('চাকরি', null, 'all')}
+                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+                >
+                  <View>
+                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'খোলা চাকরি', 'Open Jobs')}</Text>
+                    <Text style={[styles.kpiVal, { color: theme.text }]}>{bnNum(jobs.length, lang)}</Text>
+                  </View>
+                  <View style={[styles.kpiIconBox, { backgroundColor: theme.primarySoft }]}>
+                    <Target size={18} color={theme.primary} />
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => openPage('চাকরি', null, 'all')}
+                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+                >
+                  <View>
+                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আজ প্রকাশিত', 'Today')}</Text>
+                    <Text style={[styles.kpiVal, { color: theme.text }]}>{bnNum(todayPublishedCount, lang)}</Text>
+                  </View>
+                  <View style={[styles.kpiIconBox, { backgroundColor: theme.warningBg }]}>
+                    <Flame size={18} color={theme.warning} />
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => openPage('চাকরি', null, 'applications')}
+                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+                >
+                  <View>
+                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আবেদন ট্র্যাকার', 'Tracker')}</Text>
+                    <Text style={[styles.kpiVal, { color: theme.text }]}>
+                      {bnNum(privateData.applications.length, lang)}
+                    </Text>
+                  </View>
+                  <View style={[styles.kpiIconBox, { backgroundColor: theme.violetBg }]}>
+                    <ClipboardList size={18} color={theme.violet} />
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setHomeFeedTab('deadlines')}
+                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+                >
+                  <View>
+                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আসন্ন ডেডলাইন', 'Due Soon')}</Text>
+                    <Text style={[styles.kpiVal, { color: theme.text }]}>{bnNum(dueSoonJobs.length, lang)}</Text>
+                  </View>
+                  <View style={[styles.kpiIconBox, { backgroundColor: theme.successBg }]}>
+                    <CalendarCheck size={18} color={theme.success} />
+                  </View>
+                </Pressable>
+              </View>
+
+              {/* Profile Readiness Bar */}
+              {profileCompletion < 100 && (
+                <View style={[styles.profileBarCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>
+                      {tr(
+                        lang,
+                        `প্রোফাইল সম্পূর্ণতা ${bnNum(profileCompletion, lang)}%`,
+                        `Profile ${profileCompletion}% complete`
+                      )}
+                    </Text>
+                    <View style={[styles.progTrack, { backgroundColor: theme.chipBg }]}>
+                      <View style={[styles.progFill, { width: `${profileCompletion}%`, backgroundColor: theme.primary }]} />
+                    </View>
+                  </View>
+                  <Pressable
+                    onPress={() => setSubRoute('প্রোফাইল')}
+                    style={[styles.searchGoBtn, { backgroundColor: theme.primary }]}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>
+                      {tr(lang, 'আপডেট', 'Update')}
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+
+              {/* Segmented Feed Switcher */}
+              <View style={[styles.segmentWrap, { backgroundColor: theme.chipBg }]}>
+                <Pressable
+                  onPress={() => setHomeFeedTab('matches')}
+                  style={[styles.segmentBtn, homeFeedTab === 'matches' && { backgroundColor: theme.card }]}
+                >
+                  <Text
+                    style={{
+                      color: homeFeedTab === 'matches' ? theme.primary : theme.textMuted,
+                      fontWeight: '800',
+                      fontSize: 13,
+                    }}
+                  >
+                    {tr(lang, 'যোগ্যতার চাকরি', 'Best Matches')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setHomeFeedTab('deadlines')}
+                  style={[styles.segmentBtn, homeFeedTab === 'deadlines' && { backgroundColor: theme.card }]}
+                >
+                  <Text
+                    style={{
+                      color: homeFeedTab === 'deadlines' ? theme.primary : theme.textMuted,
+                      fontWeight: '800',
+                      fontSize: 13,
+                    }}
+                  >
+                    {tr(lang, `আসন্ন ডেডলাইন (${bnNum(dueIn7dCount, lang)})`, `Deadlines (${dueIn7dCount})`)}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.rowBetween}>
+                <Text style={[styles.secTitle, { color: theme.text }]}>
+                  {homeFeedTab === 'matches'
+                    ? tr(lang, 'আপনার জন্য বাছাইকৃত', 'Recommended For You')
+                    : tr(lang, 'কাছাকাছি শেষ তারিখ', 'Closing Soon')}
+                </Text>
+                <Pressable
+                  onPress={() => openPage('চাকরি', null, homeFeedTab === 'matches' ? 'eligible' : 'all')}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}
+                >
+                  <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 13 }}>
+                    {tr(lang, 'সব দেখুন', 'See All')}
+                  </Text>
+                  <ArrowUpRight size={15} color={theme.primary} />
+                </Pressable>
+              </View>
+
+              {jobsError && (
+                <View style={[styles.surfaceCard, { backgroundColor: theme.dangerBg, borderColor: theme.danger, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
+                  <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 13 }}>
+                    {tr(lang, 'সংযোগ বিচ্ছিন্ন হয়েছে।', 'Offline — showing cached jobs.')}
+                  </Text>
+                  <Pressable onPress={() => void loadAllData(token)}>
+                    <RefreshCw size={16} color={theme.danger} />
+                  </Pressable>
+                </View>
+              )}
+
+              {jobsLoading && jobs.length === 0 ? (
+                <ActivityIndicator size="large" color={theme.primary} style={{ marginVertical: 30 }} />
+              ) : homeFeedTab === 'matches' ? (
+                (matchedJobs.length > 0 ? matchedJobs : evaluatedJobs).slice(0, 12).map(renderJobCard)
+              ) : (
+                dueSoonJobs.slice(0, 12).map(renderJobCard)
+              )}
+            </ScrollView>
+
+            {/* Clean Floating AI Career Mentor Button (Never overlaps bottom tab bar) */}
+            <Pressable
+              onPress={() => setSubRoute('মেন্টর')}
+              style={({ pressed }) => [
+                styles.fabMentor,
+                { backgroundColor: theme.primary, transform: [{ scale: pressed ? 0.95 : 1 }] },
+              ]}
+            >
+              <Sparkles size={18} color="#FFFFFF" />
+              <Text style={styles.fabMentorText}>{tr(lang, 'AI মেন্টর', 'AI Mentor')}</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {/* ───────────── TAB 2: JOBS, SAVED & TRACKER ───────────── */}
+        {!subRoute && tab === 'চাকরি' && (
+          <View style={{ flex: 1 }}>
+            <View style={[styles.jobsFilterBox, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <View style={[styles.jobsSearchWrap, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Search size={16} color={theme.textMuted} />
+                  <TextInput
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    placeholder={tr(lang, 'পদ, সংস্থা বা জেলা…', 'Search jobs…')}
+                    placeholderTextColor={theme.textMuted}
+                    style={[styles.jobsSearchInput, { color: theme.text }]}
+                  />
+                  {Boolean(searchQuery) && (
+                    <Pressable onPress={() => setSearchQuery('')}>
+                      <X size={15} color={theme.textMuted} />
+                    </Pressable>
+                  )}
+                </View>
+                <Pressable
+                  onPress={() => setFilterSheetOpen(true)}
+                  style={[styles.filterBtn, { backgroundColor: theme.primarySoft }]}
+                >
+                  <Filter size={16} color={theme.primary} />
+                </Pressable>
+              </View>
+
+              {/* Sub-mode tabs: All / Eligible / Saved / Applications */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+                {([
+                  ['all', `সব (${bnNum(jobs.length, lang)})`, `All (${jobs.length})`],
+                  ['eligible', `যোগ্যতার (${bnNum(matchedJobs.length, lang)})`, `Matches (${matchedJobs.length})`],
+                  ['saved', `সংরক্ষিত (${bnNum(privateData.savedJobUrls.length, lang)})`, `Saved (${privateData.savedJobUrls.length})`],
+                  ['applications', `আবেদন (${bnNum(privateData.applications.length, lang)})`, `Applied (${privateData.applications.length})`],
+                ] as const).map(([id, bn, en]) => {
+                  const active = jobViewMode === id;
+                  return (
+                    <Pressable
+                      key={id}
+                      onPress={() => setJobViewMode(id)}
+                      style={[styles.modePill, { backgroundColor: active ? theme.primary : theme.chipBg }]}
+                    >
+                      <Text style={{ color: active ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>
+                        {lang === 'en' ? en : bn}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              {/* Sector Chips */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
+                {([
+                  ['all', 'সব ক্যাটাগরি', 'All Sectors'],
+                  ['government', 'সরকারি', 'Govt'],
+                  ['bank', 'ব্যাংক', 'Bank'],
+                  ['private', 'বেসরকারি', 'Private'],
+                  ['teaching', 'শিক্ষকতা', 'Teaching'],
+                  ['ngo', 'এনজিও', 'NGO'],
+                  ['it', 'আইটি', 'IT'],
+                ] as const).map(([id, bn, en]) => {
+                  const active = catFilter === id;
+                  return (
+                    <Pressable
+                      key={id}
+                      onPress={() => setCatFilter(id)}
+                      style={[
+                        styles.sectorChip,
+                        {
+                          borderColor: active ? theme.primary : theme.border,
+                          backgroundColor: active ? theme.primarySoft : theme.card,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: active ? theme.primary : theme.textMuted, fontSize: 11, fontWeight: '700' }}>
+                        {lang === 'en' ? en : bn}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <ScrollView
+              contentContainerStyle={styles.scrollContent}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={() => {
+                    setRefreshing(true);
+                    void loadAllData(token);
+                  }}
+                />
+              }
+            >
+              <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700', marginBottom: 10 }}>
+                {bnNum(filteredJobs.length, lang)} {tr(lang, 'টি সার্কুলার পাওয়া গেছে', 'circulars found')}
+              </Text>
+              {filteredJobs.length === 0 ? (
+                <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border, alignItems: 'center', paddingVertical: 32 }]}>
+                  <Search size={26} color={theme.textMuted} />
+                  <Text style={{ color: theme.textMuted, marginTop: 8, fontWeight: '600' }}>
+                    {tr(lang, 'এই ফিল্টারে কোনো চাকরি পাওয়া যায়নি।', 'No jobs match the selected filters.')}
+                  </Text>
+                </View>
+              ) : (
+                filteredJobs.slice(0, 100).map(renderJobCard)
+              )}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* ───────────── TAB 3: STUDY REELS ───────────── */}
+        {!subRoute && tab === 'রিলস' && (
+          <ReelsScreen token={token} onOpenAcademy={() => setTab('Academy')} />
+        )}
+
+        {/* ───────────── TAB 4: JOBMAMA ACADEMY ───────────── */}
+        {!subRoute && tab === 'Academy' && <AcademyScreen token={token} />}
+
+        {/* ───────────── TAB 5: NEWSPAPER LIBRARY ───────────── */}
+        {!subRoute && tab === 'পত্রিকা' && <NewspapersScreen token={token} theme={theme} lang={lang} />}
+      </View>
+
+      {/* Screen-Friendly Safe Bottom 5-Tab Bar */}
+      <View
+        style={[
+          styles.bottomBar,
+          {
+            backgroundColor: theme.card,
+            borderTopColor: theme.border,
+            paddingBottom: botPad,
+          },
+        ]}
+      >
+        {(
+          [
+            { id: 'হোম' as const, bn: 'হোম', en: 'Home', Icon: Home },
+            { id: 'চাকরি' as const, bn: 'চাকরি', en: 'Jobs', Icon: Search },
+            { id: 'রিলস' as const, bn: 'রিলস', en: 'Reels', Icon: Film },
+            { id: 'Academy' as const, bn: 'Academy', en: 'Academy', Icon: GraduationCap },
+            { id: 'পত্রিকা' as const, bn: 'পত্রিকা', en: 'Papers', Icon: Newspaper },
+          ] as const
+        ).map((item) => {
+          const active = !subRoute && tab === item.id;
+          const IconComp = item.Icon;
+          return (
+            <Pressable
+              key={item.id}
+              onPress={() => {
+                setSubRoute(null);
+                setTab(item.id);
+              }}
+              style={styles.tabBtn}
+            >
+              <View style={[styles.tabPill, active && { backgroundColor: theme.primarySoft }]}>
+                <IconComp size={19} color={active ? theme.primary : theme.textMuted} />
+              </View>
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: active ? '800' : '600',
+                  color: active ? theme.primary : theme.textMuted,
+                }}
+              >
+                {lang === 'en' ? item.en : item.bn}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {/* Full Website-Parity Slide-Out Drawer Menu */}
+      <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
+        <View style={styles.drawerOverlay}>
+          <View style={[styles.drawerSheet, { backgroundColor: theme.card, paddingTop: topPad + 6, paddingBottom: botPad + 10 }]}>
+            <View style={[styles.drawerHead, { borderBottomColor: theme.border }]}>
+              <Image source={require('./assets/jobmama-icon.png')} style={styles.headerLogo} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.text, fontSize: 17, fontWeight: '900' }}>JobMama</Text>
+                <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                  {tr(lang, 'আপনার ক্যারিয়ার সঙ্গী', 'Your Career Companion')}
+                </Text>
+              </View>
+              <Pressable onPress={() => setDrawerOpen(false)} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
+                <X size={18} color={theme.text} />
+              </Pressable>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 10 }}>
+              {[
+                { Icon: Home, bn: 'হোম ড্যাশবোর্ড', en: 'Home Overview', act: () => openPage('হোম') },
+                { Icon: Search, bn: 'সব চাকরি খুঁজুন', en: 'Find All Jobs', act: () => openPage('চাকরি', null, 'all') },
+                { Icon: Target, bn: 'আমার যোগ্যতার চাকরি', en: 'My Job Matches', act: () => openPage('চাকরি', null, 'eligible') },
+                { Icon: Bookmark, bn: 'সংরক্ষিত চাকরি', en: 'Saved Jobs', act: () => openPage('চাকরি', null, 'saved') },
+                { Icon: BriefcaseBusiness, bn: 'আবেদন ট্র্যাকার', en: 'Application Tracker', act: () => openPage('চাকরি', null, 'applications') },
+                { Icon: GraduationCap, bn: 'JobMama Academy (ফ্রি)', en: 'JobMama Academy', act: () => openPage('Academy') },
+                { Icon: Film, bn: 'স্টাডি রিলস', en: 'Study Reels', act: () => openPage('রিলস') },
+                { Icon: Trophy, bn: 'ডেইলি কুইজ ও লিডারবোর্ড', en: 'Daily Quiz & Leaderboard', act: () => openPage(undefined, 'কুইজ') },
+                { Icon: Mic, bn: 'AI মক ভাইভা বোর্ড', en: 'AI Mock Viva', act: () => openPage(undefined, 'ভাইভা') },
+                { Icon: Sparkles, bn: 'AI ক্যারিয়ার মেন্টর', en: 'AI Career Mentor', act: () => openPage(undefined, 'মেন্টর') },
+                { Icon: Newspaper, bn: 'আজকের পত্রিকা লাইব্রেরি', en: 'Newspaper Library', act: () => openPage('পত্রিকা') },
+                { Icon: CalendarCheck, bn: 'পরীক্ষা ক্যালেন্ডার', en: 'Exam Calendar', act: () => openPage(undefined, 'ক্যালেন্ডার') },
+                { Icon: Bell, bn: 'নোটিফিকেশন ও অ্যালার্ট', en: 'Notifications & Alerts', act: () => openPage(undefined, 'নোটিফিকেশন') },
+                { Icon: UserRound, bn: 'প্রোফাইল ও যোগ্যতা', en: 'Profile & Education', act: () => openPage(undefined, 'প্রোফাইল') },
+                { Icon: Lock, bn: 'পাসওয়ার্ড ভল্ট', en: 'Password Vault', act: () => openPage(undefined, 'ভল্ট') },
+                ...(user.is_admin
+                  ? [{ Icon: Activity, bn: 'অ্যাডমিন ও সোর্স মনিটর', en: 'Admin & Source Monitor', act: () => openPage(undefined, 'অ্যাডমিন') }]
+                  : []),
+              ].map((m, idx) => {
+                const MIcon = m.Icon;
+                return (
+                  <Pressable key={idx} onPress={m.act} style={styles.drawerItem}>
+                    <MIcon size={18} color={theme.primary} />
+                    <Text style={{ color: theme.text, fontSize: 14, fontWeight: '700', flex: 1 }}>
+                      {lang === 'en' ? m.en : m.bn}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+
+              <Pressable
+                onPress={() => void handleLogout()}
+                style={[styles.drawerItem, { marginTop: 8, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 14 }]}
+              >
+                <LogOut size={18} color={theme.danger} />
+                <Text style={{ color: theme.danger, fontSize: 14, fontWeight: '800' }}>
+                  {tr(lang, 'লগআউট করুন', 'Sign Out')}
+                </Text>
+              </Pressable>
+            </ScrollView>
+          </View>
+          <Pressable style={{ flex: 1 }} onPress={() => setDrawerOpen(false)} />
+        </View>
+      </Modal>
+
+      {/* Native Job Details Modal */}
+      <Modal visible={Boolean(selectedJob)} animationType="slide" onRequestClose={() => setSelectedJob(null)}>
+        {selectedJob && (
+          <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: topPad }}>
+            <View style={[styles.topHeaderInner, { backgroundColor: theme.card, borderBottomWidth: 1, borderBottomColor: theme.border, paddingHorizontal: 14, paddingBottom: 12 }]}>
+              <Pressable onPress={() => setSelectedJob(null)} style={styles.headerLeft}>
+                <ArrowLeft size={21} color={theme.primary} />
+                <Text style={[styles.headerTitle, { color: theme.text }]}>
+                  {tr(lang, 'সার্কুলারের বিস্তারিত', 'Circular Details')}
+                </Text>
+              </Pressable>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <Pressable onPress={() => toggleSaveJob(selectedJob.source_url)} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
+                  <Heart
+                    size={18}
+                    color={privateData.savedJobUrls.includes(selectedJob.source_url) ? '#E11D48' : theme.text}
+                    fill={privateData.savedJobUrls.includes(selectedJob.source_url) ? '#E11D48' : 'transparent'}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={() =>
+                    void Share.share({
+                      message: `${selectedJob.title} (${selectedJob.organization || ''})\n${selectedJob.source_url}`,
+                    })
+                  }
+                  style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
+                >
+                  <Share2 size={17} color={theme.text} />
+                </Pressable>
+              </View>
+            </View>
+
+            <ScrollView contentContainerStyle={[styles.scrollContent, { paddingBottom: botPad + 24 }]}>
+              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={{ color: theme.text, fontSize: 19, fontWeight: '900', lineHeight: 27 }}>
+                  {selectedJob.title}
+                </Text>
+                <Text style={{ color: theme.primary, fontSize: 14, fontWeight: '800', marginTop: 6 }}>
+                  {selectedJob.organization || selectedJob.org || ''}
+                </Text>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                  {selectedJob.deadline && (
+                    <View style={[styles.pillMini, { backgroundColor: theme.warningBg, paddingHorizontal: 10, paddingVertical: 5 }]}>
+                      <Text style={{ color: theme.warning, fontWeight: '800', fontSize: 12 }}>
+                        ⏳ {tr(lang, 'শেষ তারিখ:', 'Deadline:')} {selectedJob.deadline}
+                      </Text>
+                    </View>
+                  )}
+                  {(selectedJob.salary_text || selectedJob.salary) && (
+                    <View style={[styles.pillMini, { backgroundColor: theme.chipBg, paddingHorizontal: 10, paddingVertical: 5 }]}>
+                      <Text style={{ color: theme.textSub, fontWeight: '700', fontSize: 12 }}>
+                        💰 {selectedJob.salary_text || selectedJob.salary}
+                      </Text>
+                    </View>
+                  )}
+                  {selectedJob.job_grade != null && (
+                    <View style={[styles.pillMini, { backgroundColor: theme.primarySoft, paddingHorizontal: 10, paddingVertical: 5 }]}>
+                      <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>
+                        গ্রেড-{bnNum(selectedJob.job_grade, lang)}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* Detailed Profile Eligibility Analysis */}
+                {(() => {
+                  const found = evaluatedJobs.find((x) => x.job.source_url === selectedJob.source_url);
+                  const m = found?.match;
+                  const b = matchBadge(m?.status || 'potential');
+                  return (
+                    <View style={{ backgroundColor: b.bg, borderRadius: 14, padding: 14, marginTop: 16 }}>
+                      <Text style={{ color: b.fg, fontWeight: '900', fontSize: 14 }}>
+                        {tr(lang, 'আপনার যোগ্যতা বিশ্লেষণ:', 'Your Eligibility Match:')} {b.text}
+                      </Text>
+                      <Text style={{ color: theme.textSub, fontSize: 13, marginTop: 5, lineHeight: 19 }}>
+                        {m?.reasons?.length
+                          ? m.reasons.join(' · ')
+                          : tr(
+                              lang,
+                              'আবেদনের পূর্বে নিচে মূল বিজ্ঞপ্তি খুলে শিক্ষাগত ও বয়সের শর্ত নিশ্চিত করুন।',
+                              'Verify official circular requirements below before applying.'
+                            )}
+                      </Text>
+                    </View>
+                  );
+                })()}
+
+                <View style={{ gap: 10, marginTop: 18 }}>
+                  <Pressable
+                    onPress={() => applyJob(selectedJob)}
+                    style={[styles.primaryCta, { backgroundColor: theme.primary }]}
+                  >
+                    <ExternalLink size={16} color="#FFFFFF" />
+                    <Text style={styles.primaryCtaText}>
+                      {tr(lang, 'আবেদন করুন ও ট্র্যাকারে যুক্ত করুন', 'Apply Now & Track Application')}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      const raw = selectedJob.circular_url || selectedJob.source_url;
+                      const viewer = raw.toLowerCase().endsWith('.pdf')
+                        ? `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(raw)}`
+                        : raw;
+                      setCircularUrl(viewer);
+                    }}
+                    style={[styles.secondaryCta, { backgroundColor: theme.primarySoft }]}
+                  >
+                    <Newspaper size={16} color={theme.primary} />
+                    <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 14 }}>
+                      {tr(lang, 'মূল সার্কুলার / বিজ্ঞপ্তি দেখুন', 'View Official Circular / PDF')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            </ScrollView>
+          </View>
+        )}
+      </Modal>
+
+      {/* Pinch-Zoomable Official Circular Viewer */}
+      <Modal visible={Boolean(circularUrl)} animationType="slide" onRequestClose={() => setCircularUrl(null)}>
+        <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: topPad }}>
+          <View style={[styles.topHeaderInner, { backgroundColor: theme.card, borderBottomWidth: 1, borderBottomColor: theme.border, paddingHorizontal: 14, paddingBottom: 12 }]}>
+            <Pressable onPress={() => setCircularUrl(null)} style={styles.headerLeft}>
+              <ArrowLeft size={21} color={theme.primary} />
+              <Text style={[styles.headerTitle, { color: theme.text }]}>{tr(lang, 'মূল সার্কুলার', 'Official Circular')}</Text>
+            </Pressable>
+            {circularUrl && (
+              <Pressable onPress={() => void Linking.openURL(circularUrl)}>
+                <ExternalLink size={18} color={theme.primary} />
+              </Pressable>
+            )}
+          </View>
+          {circularUrl && (
+            <WebView
+              source={{ uri: circularUrl }}
+              style={{ flex: 1 }}
+              scalesPageToFit
+              builtInZoomControls
+              displayZoomControls={false}
+            />
+          )}
+        </View>
+      </Modal>
+
+      {/* District Filter Sheet */}
+      <Modal visible={filterSheetOpen} transparent animationType="slide" onRequestClose={() => setFilterSheetOpen(false)}>
+        <View style={styles.sheetOverlay}>
+          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: botPad + 16 }]}>
+            <Text style={[styles.cardSubHead, { color: theme.text }]}>{tr(lang, 'জেলা ভিত্তিক ফিল্টার', 'Filter by District')}</Text>
+            <TextInput
+              value={districtFilter}
+              onChangeText={setDistrictFilter}
+              placeholder={tr(lang, 'জেলার নাম লিখুন (যেমন: ঢাকা, চট্টগ্রাম)', 'Enter district (e.g. Dhaka)')}
+              placeholderTextColor={theme.textMuted}
+              style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Pressable
+                onPress={() => {
+                  setDistrictFilter('');
+                  setCatFilter('all');
+                  setFilterSheetOpen(false);
+                }}
+                style={[styles.secondaryCta, { backgroundColor: theme.chipBg, flex: 1 }]}
+              >
+                <Text style={{ color: theme.text, fontWeight: '800' }}>{tr(lang, 'রিসেট', 'Reset')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setFilterSheetOpen(false)}
+                style={[styles.primaryCta, { backgroundColor: theme.primary, flex: 1 }]}
+              >
+                <Text style={styles.primaryCtaText}>{tr(lang, 'প্রয়োগ করুন', 'Apply')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Add Education Sheet */}
+      <Modal visible={eduModalOpen} transparent animationType="slide" onRequestClose={() => setEduModalOpen(false)}>
+        <View style={styles.sheetOverlay}>
+          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: botPad + 16 }]}>
+            <Text style={[styles.cardSubHead, { color: theme.text }]}>{tr(lang, 'নতুন শিক্ষাগত যোগ্যতা', 'Add Education')}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+              {GENERAL_EDUCATION_LEVELS.slice(0, 8).map((lv) => (
+                <Pressable
+                  key={lv.id}
+                  onPress={() => setNewEduLevel(lv.id)}
+                  style={[styles.modePill, { backgroundColor: newEduLevel === lv.id ? theme.primary : theme.chipBg }]}
+                >
+                  <Text style={{ color: newEduLevel === lv.id ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '700' }}>
+                    {lv.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <TextInput
+              value={newEduSubj}
+              onChangeText={setNewEduSubj}
+              placeholder={tr(lang, 'বিষয় / বিভাগ', 'Subject / Group')}
+              placeholderTextColor={theme.textMuted}
+              style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TextInput
+                value={newEduGpa}
+                onChangeText={setNewEduGpa}
+                placeholder="GPA / CGPA"
+                keyboardType="decimal-pad"
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { flex: 1, backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+              <TextInput
+                value={newEduYear}
+                onChangeText={setNewEduYear}
+                placeholder={tr(lang, 'পাশের সাল', 'Year')}
+                keyboardType="number-pad"
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { flex: 1, backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+            </View>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Pressable
+                onPress={() => setEduModalOpen(false)}
+                style={[styles.secondaryCta, { backgroundColor: theme.chipBg, flex: 1 }]}
+              >
+                <Text style={{ color: theme.text, fontWeight: '800' }}>{tr(lang, 'বাতিল', 'Cancel')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  const statusVal = (newEduYear.trim() ? 'completed' : 'studying') as 'completed' | 'studying';
+                  const next: ProfileData = {
+                    ...profile,
+                    education: [
+                      {
+                        id: `edu-${Date.now()}`,
+                        level: newEduLevel,
+                        degreeName: '',
+                        group: '',
+                        board: '',
+                        institution: '',
+                        subject: newEduSubj.trim(),
+                        gpa: newEduGpa.trim(),
+                        gpaScale: '4.00',
+                        passingYear: newEduYear.trim(),
+                        resultStatus: statusVal,
+                        currentStatus: statusVal,
+                      },
+                      ...(profile.education || []),
+                    ],
+                  };
+                  setEduModalOpen(false);
+                  setNewEduSubj('');
+                  setNewEduGpa('');
+                  setNewEduYear('');
+                  await saveProfile(next, user.name);
+                }}
+                style={[styles.primaryCta, { backgroundColor: theme.primary, flex: 1 }]}
+              >
+                <Text style={styles.primaryCtaText}>{tr(lang, 'যোগ করুন', 'Save')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <JobMamaShell />
+    </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#FFFFFF' },
-  webview: { flex: 1, backgroundColor: '#F5F7FB' },
-  splashOverlay: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: '#F7F9FC',
+  root: { flex: 1 },
+  topHeader: { borderBottomWidth: 1, paddingHorizontal: 14, paddingBottom: 10 },
+  topHeaderInner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, marginRight: 8 },
+  headerLogo: { width: 30, height: 30, borderRadius: 8 },
+  headerBrand: { fontSize: 18, fontWeight: '900', letterSpacing: 0.2 },
+  headerTitle: { fontSize: 16, fontWeight: '800', flex: 1 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  iconBtn: { width: 35, height: 35, borderRadius: 18, alignItems: 'center', justifyContent: 'center', position: 'relative' },
+  notifDot: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#E11D48',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
+    paddingHorizontal: 3,
   },
-  logo: { width: 78, height: 78, marginBottom: 14 },
-  splashTitle: { fontSize: 26, fontWeight: '900', color: '#0F2747' },
-  splashSub: { fontSize: 13, fontWeight: '600', color: '#64748B', marginTop: 4 },
-  errorWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: '#F5F7FB' },
-  errorTitle: { fontSize: 18, fontWeight: '800', color: '#0F2747', marginBottom: 6 },
-  errorSub: { fontSize: 13, color: '#64748B', textAlign: 'center', marginBottom: 18 },
-  retryBtn: { backgroundColor: '#155EEF', paddingHorizontal: 22, paddingVertical: 12, borderRadius: 12 },
-  retryText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
+  notifDotText: { color: '#FFFFFF', fontSize: 9, fontWeight: '900' },
+  avatarBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  avatarBtnText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
+
+  scrollContent: { padding: 14, paddingBottom: 28 },
+  headStrip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+  verifiedBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 11, paddingVertical: 5, borderRadius: 20 },
+
+  searchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingLeft: 14,
+    paddingRight: 7,
+    paddingVertical: 6,
+    marginBottom: 12,
+  },
+  searchPillInput: { flex: 1, fontSize: 14, paddingVertical: 7 },
+  searchGoBtn: { borderRadius: 13, paddingHorizontal: 15, paddingVertical: 10 },
+
+  quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 15,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  quickChipIcon: { width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+
+  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 12 },
+  kpiCard: {
+    width: '48.4%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 14,
+  },
+  kpiLabel: { fontSize: 12, fontWeight: '700' },
+  kpiVal: { fontSize: 22, fontWeight: '900', marginTop: 3 },
+  kpiIconBox: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+
+  profileBarCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 14,
+    marginBottom: 12,
+  },
+  progTrack: { height: 7, borderRadius: 4, marginTop: 8, overflow: 'hidden' },
+  progFill: { height: '100%', borderRadius: 4 },
+
+  segmentWrap: { flexDirection: 'row', borderRadius: 15, padding: 4, marginBottom: 14 },
+  segmentBtn: { flex: 1, borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
+
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
+  secTitle: { fontSize: 16, fontWeight: '900' },
+
+  jobCard: { borderRadius: 18, borderWidth: 1, padding: 14, marginBottom: 11 },
+  jobCardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
+  orgIconBox: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  pillMini: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  jobTitle: { fontSize: 15, fontWeight: '800', lineHeight: 21 },
+  jobOrg: { fontSize: 12, marginTop: 3, fontWeight: '600' },
+  jobMetaFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    paddingTop: 10,
+    marginTop: 11,
+  },
+
+  fabMentor: {
+    position: 'absolute',
+    right: 16,
+    bottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 24,
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  fabMentorText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13 },
+
+  jobsFilterBox: { padding: 12, borderBottomWidth: 1 },
+  jobsSearchWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 13,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+  },
+  jobsSearchInput: { flex: 1, fontSize: 14, paddingVertical: 9 },
+  filterBtn: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  modePill: { paddingHorizontal: 13, paddingVertical: 7, borderRadius: 18, marginRight: 8 },
+  sectorChip: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 14, borderWidth: 1, marginRight: 7 },
+
+  bottomBar: { flexDirection: 'row', borderTopWidth: 1, paddingTop: 7, paddingHorizontal: 6 },
+  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  tabPill: { paddingHorizontal: 15, paddingVertical: 4, borderRadius: 16 },
+
+  drawerOverlay: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(15, 23, 42, 0.52)' },
+  drawerSheet: { width: '78%', maxWidth: 315, paddingHorizontal: 16 },
+  drawerHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 14, borderBottomWidth: 1 },
+  drawerItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
+
+  surfaceCard: { borderRadius: 18, borderWidth: 1, padding: 15, marginBottom: 12 },
+  cardSubHead: { fontSize: 15, fontWeight: '800', marginBottom: 12 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6 },
+  primaryCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+  },
+  primaryCtaText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
+  secondaryCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+  },
+  bigAvatar: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
+  fieldInput: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 10, fontSize: 14, marginBottom: 10 },
+  eduRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderTopWidth: 1, marginTop: 8 },
+  logoutCardBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 13,
+    marginTop: 4,
+  },
+
+  sheetOverlay: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.52)', justifyContent: 'flex-end' },
+  sheetBox: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 18 },
 });

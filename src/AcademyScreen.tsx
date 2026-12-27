@@ -3,9 +3,10 @@ import {
   ActivityIndicator,
   Linking,
   Modal,
+  Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -147,7 +148,7 @@ export function AcademyScreen({ token }: { token: string }) {
   };
 
   return (
-    <View style={s.wrap}>
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={s.wrap} showsVerticalScrollIndicator={false}>
       <Text style={s.heading}>JobMama Academy</Text>
       <Text style={s.sub}>সব পরীক্ষা ক্যাটাগরি, অফিসিয়াল সিলেবাস ও অধ্যায়ভিত্তিক ফ্রি ক্লাস</Text>
 
@@ -229,7 +230,7 @@ export function AcademyScreen({ token }: { token: string }) {
       )}
 
       <Modal visible={Boolean(activeTopic)} animationType="slide" onRequestClose={() => setActiveTopic(null)}>
-        <SafeAreaView style={{ flex: 1, backgroundColor: '#0F172A' }}>
+        <View style={{ flex: 1, backgroundColor: '#0F172A', paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 6 : 36 }}>
           <View style={s.modalTop}>
             <Text style={s.modalHead} numberOfLines={1}>{activeTopic?.title_bn}</Text>
             <Pressable onPress={() => setActiveTopic(null)} style={s.closeBtn}>
@@ -276,14 +277,14 @@ export function AcademyScreen({ token }: { token: string }) {
               </Pressable>
             ))}
           </ScrollView>
-        </SafeAreaView>
+        </View>
       </Modal>
-    </View>
+    </ScrollView>
   );
 }
 
 const s = StyleSheet.create({
-  wrap: { gap: 10 },
+  wrap: { padding: 14, paddingBottom: 30, gap: 10 },
   heading: { fontSize: 21, fontWeight: '800', color: '#092B55' },
   sub: { fontSize: 12.5, color: '#64748B', marginBottom: 4 },
   pills: { gap: 8, paddingVertical: 4 },
