@@ -128,9 +128,18 @@ const SEEN_NOTIF_KEY = 'jobmama-seen-notifs-v1';
 const ALERT_MODE_KEY = 'jobmama-alert-mode-v1';
 const SEEN_MATCH_KEY = 'jobmama-seen-match-v1';
 
-type TabId = 'হোম' | 'চাকরি' | 'Academy' | 'প্র্যাকটিস' | 'ভাইভা' | 'পত্রিকা';
+type EduFilterId = 'all' | 'ssc' | 'hsc' | 'diploma' | 'bachelors' | 'masters';
+type GradeFilterId = 'all' | 'g9' | 'g10' | 'g11_12' | 'g13_16' | 'g17_20';
+type DeadlineFilterId = 'all' | '3d' | '7d' | '15d' | 'new7d';
+type ExpFilterId = 'all' | 'fresher' | 'experienced';
+type JobSortId = 'match' | 'deadline' | 'newest';
+
+const BD_DIVISIONS = ['ঢাকা', 'চট্টগ্রাম', 'রাজশাহী', 'খুলনা', 'বরিশাল', 'সিলেট', 'রংপুর', 'ময়মনসিংহ'] as const;
+
+type TabId = 'হোম' | 'চাকরি' | 'Academy' | 'প্র্যাকটিস' | 'ভাইভা';
 type SubRoute =
   | null
+  | 'পত্রিকা'
   | 'রিলস'
   | 'মেন্টর'
   | 'ক্যালেন্ডার'
@@ -263,7 +272,7 @@ function JobMamaShell() {
   const [tab, setTab] = useState<TabId>('হোম');
   const [subRoute, setSubRoute] = useState<SubRoute>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [homeFeedTab, setHomeFeedTab] = useState<'matches' | 'deadlines'>('matches');
+  const [homeFeedTab, setHomeFeedTab] = useState<'matches' | 'deadlines' | 'recent'>('matches');
   const [practicePreset, setPracticePreset] = useState<{ examId: string; nodeId: string; title: string } | null>(null);
 
   const [jobs, setJobs] = useState<ApiJobRow[]>([]);
@@ -281,6 +290,13 @@ function JobMamaShell() {
   const [jobViewMode, setJobViewMode] = useState<JobViewMode>('all');
   const [catFilter, setCatFilter] = useState('all');
   const [districtFilter, setDistrictFilter] = useState('');
+  const [eduFilter, setEduFilter] = useState<EduFilterId>('all');
+  const [gradeFilter, setGradeFilter] = useState<GradeFilterId>('all');
+  const [deadlineFilter, setDeadlineFilter] = useState<DeadlineFilterId>('all');
+  const [expFilter, setExpFilter] = useState<ExpFilterId>('all');
+  const [onlyVerifiedFilter, setOnlyVerifiedFilter] = useState(false);
+  const [onlyEligibleFilter, setOnlyEligibleFilter] = useState(false);
+  const [jobSort, setJobSort] = useState<JobSortId>('match');
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [selectedJob, setSelectedJob] = useState<ApiJobRow | null>(null);
   const [circularUrl, setCircularUrl] = useState<string | null>(null);
@@ -732,11 +748,52 @@ function JobMamaShell() {
     [dueSoonJobs]
   );
 
+  const activeAdvancedFilterCount = useMemo(() => {
+    let n = 0;
+    if (catFilter !== 'all') n++;
+    if (districtFilter.trim()) n++;
+    if (eduFilter !== 'all') n++;
+    if (gradeFilter !== 'all') n++;
+    if (deadlineFilter !== 'all') n++;
+    if (expFilter !== 'all') n++;
+    if (onlyVerifiedFilter) n++;
+    if (onlyEligibleFilter) n++;
+    if (jobSort !== 'match') n++;
+    return n;
+  }, [
+    catFilter,
+    deadlineFilter,
+    districtFilter,
+    eduFilter,
+    expFilter,
+    gradeFilter,
+    jobSort,
+    onlyEligibleFilter,
+    onlyVerifiedFilter,
+  ]);
+
+  const resetAllJobFilters = useCallback(() => {
+    setCatFilter('all');
+    setDistrictFilter('');
+    setEduFilter('all');
+    setGradeFilter('all');
+    setDeadlineFilter('all');
+    setExpFilter('all');
+    setOnlyVerifiedFilter(false);
+    setOnlyEligibleFilter(false);
+    setJobSort('match');
+    setSearchQuery('');
+  }, []);
+
   const filteredJobs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const df = districtFilter.trim().toLowerCase();
-    return evaluatedJobs.filter(({ job, cat, match }) => {
+    const nowMs = Date.now();
+
+    const list = evaluatedJobs.filter(({ job, cat, days, match }) => {
       if (jobViewMode === 'eligible' && match.status !== 'eligible' && match.status !== 'potential') return false;
+      if (onlyEligibleFilter && match.status !== 'eligible') return false;
+      if (onlyVerifiedFilter && job.verification_status !== 'VERIFIED' && !job.verified) return false;
       if (jobViewMode === 'saved' && !privateData.savedJobUrls.includes(job.source_url)) return false;
       if (
         jobViewMode === 'applications' &&
@@ -745,14 +802,87 @@ function JobMamaShell() {
         return false;
       }
       if (catFilter !== 'all' && cat !== catFilter) return false;
+
+      if (gradeFilter !== 'all') {
+        const g = job.job_grade;
+        if (g == null) return false;
+        if (gradeFilter === 'g9' && g !== 9) return false;
+        if (gradeFilter === 'g10' && g !== 10) return false;
+        if (gradeFilter === 'g11_12' && (g < 11 || g > 12)) return false;
+        if (gradeFilter === 'g13_16' && (g < 13 || g > 16)) return false;
+        if (gradeFilter === 'g17_20' && (g < 17 || g > 20)) return false;
+      }
+
+      if (eduFilter !== 'all') {
+        const reqBlob = `${job.title} ${job.requirements_json || ''}`.toLowerCase();
+        if (eduFilter === 'ssc' && !/ssc|এসএসসি|মাধ্যমিক|দশম|অষ্টম|jsc/.test(reqBlob)) return false;
+        if (eduFilter === 'hsc' && !/hsc|এইচএসসি|উচ্চ মাধ্যমিক|আলিম/.test(reqBlob)) return false;
+        if (eduFilter === 'diploma' && !/diploma|ডিপ্লোমা|পলিটেকনিক/.test(reqBlob)) return false;
+        if (eduFilter === 'bachelors' && !/bachelor|honours|bsc|bba|স্নাতক|সম্মান|ডিগ্রি|ফাজিল|ইঞ্জিনিয়ার/.test(reqBlob)) return false;
+        if (eduFilter === 'masters' && !/master|msc|mba|স্নাতকোত্তর|মাস্টার্স|কামিল/.test(reqBlob)) return false;
+      }
+
+      if (expFilter !== 'all') {
+        const expBlob = `${job.title} ${job.requirements_json || ''}`.toLowerCase();
+        const mentionsExp = /অভিজ্ঞতা|experience|\d+\s*years|\d+\s*বছর/.test(expBlob) && !/বিনা অভিজ্ঞতায়|no experience|fresher/.test(expBlob);
+        if (expFilter === 'fresher' && mentionsExp) return false;
+        if (expFilter === 'experienced' && !mentionsExp) return false;
+      }
+
+      if (deadlineFilter !== 'all') {
+        if (deadlineFilter === 'new7d') {
+          if (!job.published_at) return false;
+          const pubAgeDays = (nowMs - new Date(job.published_at).getTime()) / 86400000;
+          if (pubAgeDays > 7 || pubAgeDays < -1) return false;
+        } else {
+          if (days === null || days < 0) return false;
+          if (deadlineFilter === '3d' && days > 3) return false;
+          if (deadlineFilter === '7d' && days > 7) return false;
+          if (deadlineFilter === '15d' && days > 15) return false;
+        }
+      }
+
       if (q) {
-        const hay = `${job.title} ${job.organization || ''} ${job.location || ''} ${job.salary_text || ''}`.toLowerCase();
+        const hay = `${job.title} ${job.organization || ''} ${job.location || ''} ${job.salary_text || ''} ${job.requirements_json || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
-      if (df && !(job.location || job.district || '').toLowerCase().includes(df)) return false;
+      if (df && !`${job.location || ''} ${job.district || ''} ${job.organization || ''}`.toLowerCase().includes(df)) {
+        return false;
+      }
       return true;
     });
-  }, [evaluatedJobs, jobViewMode, catFilter, searchQuery, districtFilter, privateData]);
+
+    const rankOf = (st: string) => (st === 'eligible' ? 0 : st === 'potential' ? 1 : 2);
+    return list.sort((a, b) => {
+      if (jobSort === 'deadline') {
+        const da = a.days !== null && a.days >= 0 ? a.days : 9999;
+        const db = b.days !== null && b.days >= 0 ? b.days : 9999;
+        return da - db;
+      }
+      if (jobSort === 'newest') {
+        return (b.job.published_at || '').localeCompare(a.job.published_at || '');
+      }
+      const rDiff = rankOf(a.match.status) - rankOf(b.match.status);
+      if (rDiff !== 0) return rDiff;
+      const da = a.days !== null && a.days >= 0 ? a.days : 9999;
+      const db = b.days !== null && b.days >= 0 ? b.days : 9999;
+      return da - db;
+    });
+  }, [
+    catFilter,
+    deadlineFilter,
+    districtFilter,
+    eduFilter,
+    evaluatedJobs,
+    expFilter,
+    gradeFilter,
+    jobSort,
+    jobViewMode,
+    onlyEligibleFilter,
+    onlyVerifiedFilter,
+    privateData,
+    searchQuery,
+  ]);
 
   // Consolidated Full Circular Grouping (e.g. "প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ")
   const buildCircularGroups = useCallback(
@@ -838,12 +968,36 @@ function JobMamaShell() {
     [allCircularGroups, selectedCircularGroupKey]
   );
 
-  // Local personalized profile-match notifications respecting user's chosen AlertDeliveryMode ('both' | 'post' | 'circular')
+  // Strict, Zero-False-Positive Profile-Match Notifications (respects category switches, quiet hours & chosen AlertDeliveryMode)
   useEffect(() => {
-    if (!token || needsSetup || (!profile.education?.length && !profile.district)) return;
-    const activeEligible = evaluatedJobs.filter(
-      (x) => x.match.status === 'eligible' && (x.days === null || x.days >= 0)
-    );
+    if (!token || needsSetup || !profile.education?.length) return;
+    if (notifSettings.channels?.browserPush === false && notifSettings.channels?.inApp === false) return;
+
+    // Respect Quiet Hours (Asia/Dhaka)
+    if (notifSettings.quietHours?.enabled) {
+      try {
+        const dhakaHour = Number(
+          new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', hour: '2-digit', hourCycle: 'h23' }).format(
+            new Date()
+          )
+        );
+        const startH = Number((notifSettings.quietHours.start || '22:00').split(':')[0]);
+        const endH = Number((notifSettings.quietHours.end || '07:00').split(':')[0]);
+        const inQuiet = startH > endH ? dhakaHour >= startH || dhakaHour < endH : dhakaHour >= startH && dhakaHour < endH;
+        if (inQuiet) return;
+      } catch {
+        /* ignore */
+      }
+    }
+
+    // Strict verified eligibility: status === 'eligible', open deadline, and category enabled in settings
+    const activeEligible = evaluatedJobs.filter((x) => {
+      if (x.match.status !== 'eligible') return false;
+      if (x.days !== null && x.days < 0) return false;
+      const catEnabled = notifSettings.categories?.[x.cat];
+      if (catEnabled === false) return false;
+      return true;
+    });
     if (activeEligible.length === 0) return;
 
     void (async () => {
@@ -853,21 +1007,29 @@ function JobMamaShell() {
         const isFirstSeed = seen.size === 0;
 
         const freshPosts = activeEligible.filter((x) => !seen.has(`post:${x.job.source_url}`));
+        const allowedGroupKeys = new Set(
+          activeEligible.map(
+            (x) =>
+              (x.job.parent_circular_url && x.job.parent_circular_url.trim()) ||
+              (x.job.circular_url && x.job.circular_url.trim()) ||
+              `${(x.job.organization || x.job.org || '').trim().toLowerCase()}|${(x.job.deadline || x.job.published_at || '').slice(0, 10)}` ||
+              x.job.source_url
+          )
+        );
         const eligibleGroups = allCircularGroups.filter(
-          (g) => g.eligibleCount > 0 && !seen.has(`circ:${g.key}`)
+          (g) => g.eligibleCount > 0 && allowedGroupKeys.has(g.key) && !seen.has(`circ:${g.key}`)
         );
 
         if (freshPosts.length === 0 && eligibleGroups.length === 0) return;
-
-        // Fire at most 1 circular + 1 post notification on initial seed so user isn't spammed, or up to 2 on live updates
         const maxAlerts = isFirstSeed ? 1 : 2;
 
         if (alertMode === 'circular' || alertMode === 'both') {
           for (const grp of eligibleGroups.slice(0, maxAlerts)) {
+            const dlNote = grp.deadline ? ` · শেষ তারিখ: ${grp.deadline}` : '';
             await Notifications.scheduleNotificationAsync({
               content: {
                 title: `📢 ${grp.headline}`,
-                body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের বিজ্ঞপ্তির মধ্যে ${bnNum(grp.eligibleCount, 'bn')}টি পদে আপনার যোগ্যতা মিলেছে! সম্পূর্ণ সার্কুলার দেখুন।`,
+                body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের মধ্যে ${bnNum(grp.eligibleCount, 'bn')}টি পদে আপনার শিক্ষাগত যোগ্যতা মিলেছে${dlNote}। সম্পূর্ণ সার্কুলার দেখুন।`,
                 data: { circularKey: grp.key },
               },
               trigger: null,
@@ -878,10 +1040,12 @@ function JobMamaShell() {
         if (alertMode === 'post' || alertMode === 'both') {
           for (const item of freshPosts.slice(0, maxAlerts)) {
             const org = item.job.organization || item.job.org || 'নিয়োগ বিজ্ঞপ্তি';
+            const reasonTxt = item.match.reasons?.[0] || 'আপনার শিক্ষাগত যোগ্যতা ও বয়সসীমা মিলেছে';
+            const dlTxt = item.job.deadline ? ` · শেষ তারিখ ${item.job.deadline}` : '';
             await Notifications.scheduleNotificationAsync({
               content: {
-                title: `✅ যোগ্যতার চাকরি: ${item.job.title}`,
-                body: `${org} — আপনার শিক্ষাগত যোগ্যতা ও প্রোফাইলের সাথে পদটি মিলেছে।`,
+                title: `✅ যোগ্যতার পদ: ${item.job.title}`,
+                body: `${org} — ${reasonTxt}${dlTxt}`,
                 data: { jobUrl: item.job.source_url },
               },
               trigger: null,
@@ -891,12 +1055,12 @@ function JobMamaShell() {
 
         activeEligible.forEach((x) => seen.add(`post:${x.job.source_url}`));
         allCircularGroups.filter((g) => g.eligibleCount > 0).forEach((g) => seen.add(`circ:${g.key}`));
-        await AsyncStorage.setItem(SEEN_MATCH_KEY, JSON.stringify([...seen].slice(-1200)));
+        await AsyncStorage.setItem(SEEN_MATCH_KEY, JSON.stringify([...seen].slice(-1500)));
       } catch {
         /* ignore notification storage error */
       }
     })();
-  }, [alertMode, allCircularGroups, evaluatedJobs, needsSetup, profile.district, profile.education, token]);
+  }, [alertMode, allCircularGroups, evaluatedJobs, needsSetup, notifSettings, profile.education, token]);
 
   const unreadCount = useMemo(() => notifications.filter((n) => !n.read_at).length, [notifications]);
 
@@ -1180,6 +1344,7 @@ function JobMamaShell() {
   };
 
   const subRouteTitle: Record<Exclude<SubRoute, null>, [string, string]> = {
+    পত্রিকা: ['আজকের দৈনিক পত্রিকা (HD)', 'Daily Newspapers'],
     রিলস: ['স্টাডি রিলস', 'Study Reels'],
     মেন্টর: ['AI ক্যারিয়ার মেন্টর', 'AI Career Mentor'],
     ক্যালেন্ডার: ['পরীক্ষা ক্যালেন্ডার', 'Exam Calendar'],
@@ -1226,13 +1391,14 @@ function JobMamaShell() {
           )}
 
           <View style={styles.headerRight}>
+            <Pressable
+              onPress={() => setSubRoute('পত্রিকা')}
+              style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
+            >
+              <Newspaper size={17} color={theme.primary} />
+            </Pressable>
             <Pressable onPress={toggleTheme} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
               {dark ? <Sun size={17} color={theme.warning} /> : <Moon size={17} color={theme.textSub} />}
-            </Pressable>
-            <Pressable onPress={toggleLang} style={[styles.iconBtn, { backgroundColor: theme.chipBg, paddingHorizontal: 10, width: 'auto' }]}>
-              <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>
-                {lang === 'bn' ? 'EN' : 'বাংলা'}
-              </Text>
             </Pressable>
             <Pressable
               onPress={() => setSubRoute('নোটিফিকেশন')}
@@ -1257,6 +1423,7 @@ function JobMamaShell() {
 
       {/* Main Content Viewport (cinematic cross-fade between screens) */}
       <Reveal key={`${tab}-${subRoute ?? 'root'}`} style={{ flex: 1 }} distance={12} duration={420} scaleFrom={1}>
+        {subRoute === 'পত্রিকা' && <NewspapersScreen token={token} theme={theme} lang={lang} />}
         {subRoute === 'রিলস' && (
           <ReelsScreen
             token={token}
@@ -1570,11 +1737,11 @@ function JobMamaShell() {
           </ScrollView>
         )}
 
-        {/* ───────────── TAB 1: HOME DASHBOARD ───────────── */}
+        {/* ───────────── TAB 1: EDITORIAL PROFESSIONAL HOME (ZERO AI GREETING FLUFF) ───────────── */}
         {!subRoute && tab === 'হোম' && (
           <View style={{ flex: 1 }}>
             <ScrollView
-              contentContainerStyle={[styles.scrollContent, { paddingBottom: 84 }]}
+              contentContainerStyle={[styles.scrollContent, { paddingBottom: 28 }]}
               showsVerticalScrollIndicator={false}
               refreshControl={
                 <RefreshControl
@@ -1586,247 +1753,207 @@ function JobMamaShell() {
                 />
               }
             >
-              {/* Cinematic Home Hero Stage */}
-              <Reveal delay={0} distance={20}>
+              {/* Authoritative Editorial Command Masthead */}
+              <Reveal delay={0} distance={16}>
                 <GradientBox
-                  colors={['#0B1030', '#1E1B4B', '#312E81']}
-                  style={{ borderRadius: 24, padding: 18, marginBottom: 14 }}
+                  colors={['#080C1D', '#162044', '#1E3A8A']}
+                  style={{ borderRadius: 24, padding: 17, marginBottom: 12 }}
                 >
-                  <FloatingOrb size={180} color="#6366F1" top={-60} right={-40} opacity={0.32} />
-                  <FloatingOrb size={150} color="#22D3EE" bottom={-50} left={-40} opacity={0.18} period={8500} />
+                  <FloatingOrb size={180} color="#4F46E5" top={-65} right={-40} opacity={0.28} />
+                  <FloatingOrb size={140} color="#0EA5E9" bottom={-50} left={-35} opacity={0.18} period={8800} />
 
+                  {/* Top Live Status & Instant E-Paper Shortcut */}
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
                     <View
                       style={{
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 6,
-                        backgroundColor: 'rgba(255,255,255,0.12)',
+                        backgroundColor: 'rgba(255,255,255,0.11)',
                         paddingHorizontal: 10,
-                        paddingVertical: 5,
+                        paddingVertical: 4,
                         borderRadius: 20,
                       }}
                     >
                       <BlinkingDot size={7} color="#34D399" haloColor="rgba(52, 211, 153, 0.35)" />
                       <Text style={{ color: '#A5F3FC', fontSize: 11, fontWeight: '800' }}>
-                        {tr(lang, 'অটো জব স্ক্র্যাপিং লাইভ', 'Auto Job Scraping Live')}
+                        লাইভ সার্কুলার ইন্টেলিজেন্স
                       </Text>
                     </View>
-                    <Text style={{ color: '#C7D2FE', fontSize: 12, fontWeight: '700' }}>
-                      {bnNum(jobs.length, lang)}
-                      {tr(lang, 'টি যাচাইকৃত চাকরি', ' verified jobs')}
-                    </Text>
+
+                    <PressScale
+                      onPress={() => setSubRoute('পত্রিকা')}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        backgroundColor: 'rgba(56,189,248,0.18)',
+                        borderWidth: 1,
+                        borderColor: 'rgba(125,211,252,0.3)',
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 14,
+                      }}
+                    >
+                      <Newspaper size={12} color="#7DD3FC" />
+                      <Text style={{ color: '#E0F2FE', fontSize: 11, fontWeight: '800' }}>আজকের পত্রিকা</Text>
+                    </PressScale>
                   </View>
 
-                  <Text style={{ color: '#FFFFFF', fontSize: 21, fontWeight: '900', lineHeight: 29 }}>
-                    {getGreeting(lang)}, {(user.name || 'বন্ধু').split(' ')[0]}!
-                  </Text>
-                  <Text style={{ color: '#C7D2FE', fontSize: 12.5, marginTop: 3, marginBottom: 14, lineHeight: 18 }}>
-                    {tr(
-                      lang,
-                      'প্রতি ৩০ মিনিটে সরকারি ও ব্যাংকের নতুন সার্কুলার স্বয়ংক্রিয়ভাবে যুক্ত ও ম্যাচিং হচ্ছে।',
-                      'New Govt, Bank & Private circulars are auto-collected and matched every 30 minutes.'
-                    )}
+                  <Text style={{ color: '#FFFFFF', fontSize: 19.5, fontWeight: '900', lineHeight: 27 }}>
+                    সরকারি, ব্যাংক ও বেসরকারি নিয়োগ কেন্দ্র
                   </Text>
 
-                  {/* Embedded Glass Search Bar */}
+                  {/* 3-Column Compact Live Telemetry Strip */}
                   <View
                     style={{
                       flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 10,
-                      borderRadius: 16,
-                      backgroundColor: '#FFFFFF',
-                      paddingLeft: 13,
-                      paddingRight: 6,
-                      paddingVertical: 5,
+                      backgroundColor: 'rgba(15,23,42,0.46)',
+                      borderWidth: 1,
+                      borderColor: 'rgba(255,255,255,0.1)',
+                      borderRadius: 15,
+                      paddingVertical: 10,
+                      paddingHorizontal: 8,
+                      marginTop: 11,
+                      marginBottom: 13,
                     }}
                   >
-                    <Search size={18} color="#64748B" />
-                    <TextInput
-                      value={heroSearch}
-                      onChangeText={setHeroSearch}
-                      onSubmitEditing={() => {
-                        setSearchQuery(heroSearch.trim());
-                        setJobViewMode('all');
-                        setTab('চাকরি');
+                    <Pressable onPress={() => openPage('চাকরি', null, 'all')} style={{ flex: 1, alignItems: 'center' }}>
+                      <CountUp
+                        value={jobs.length}
+                        format={(n) => bnNum(n, 'bn')}
+                        style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '900' }}
+                      />
+                      <Text style={{ color: '#94A3B8', fontSize: 10.5, fontWeight: '700', marginTop: 1 }}>
+                        চলমান পদ
+                      </Text>
+                    </Pressable>
+
+                    <View style={{ width: 1, backgroundColor: 'rgba(255,255,255,0.12)' }} />
+
+                    <Pressable onPress={() => openPage('চাকরি', null, 'eligible')} style={{ flex: 1, alignItems: 'center' }}>
+                      <CountUp
+                        value={matchedJobs.length}
+                        format={(n) => bnNum(n, 'bn')}
+                        style={{ color: '#6EE7B7', fontSize: 17, fontWeight: '900' }}
+                      />
+                      <Text style={{ color: '#A7F3D0', fontSize: 10.5, fontWeight: '700', marginTop: 1 }}>
+                        যোগ্যতার ম্যাচ
+                      </Text>
+                    </Pressable>
+
+                    <View style={{ width: 1, backgroundColor: 'rgba(255,255,255,0.12)' }} />
+
+                    <Pressable onPress={() => setHomeFeedTab('deadlines')} style={{ flex: 1, alignItems: 'center' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                        <BlinkingDot size={6} color="#F87171" haloColor="rgba(248,113,113,0.4)" />
+                        <CountUp
+                          value={dueIn7dCount}
+                          format={(n) => bnNum(n, 'bn')}
+                          style={{ color: '#FCA5A5', fontSize: 17, fontWeight: '900' }}
+                        />
+                      </View>
+                      <Text style={{ color: '#FECACA', fontSize: 10.5, fontWeight: '700', marginTop: 1 }}>
+                        ৭ দিনে শেষ
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {/* Integrated Smart Search + Advanced Filter Trigger */}
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View
+                      style={{
+                        flex: 1,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        borderRadius: 14,
+                        backgroundColor: '#FFFFFF',
+                        paddingLeft: 12,
+                        paddingRight: 5,
+                        paddingVertical: 4,
                       }}
-                      placeholder={tr(lang, 'পদ, ব্যাংক বা প্রতিষ্ঠান খুঁজুন…', 'Search post, bank or organization…')}
-                      placeholderTextColor="#94A3B8"
-                      style={[styles.searchPillInput, { color: '#0F172A' }]}
-                    />
+                    >
+                      <Search size={17} color="#64748B" />
+                      <TextInput
+                        value={heroSearch}
+                        onChangeText={setHeroSearch}
+                        onSubmitEditing={() => {
+                          setSearchQuery(heroSearch.trim());
+                          setJobViewMode('all');
+                          setTab('চাকরি');
+                        }}
+                        placeholder="পদ, মন্ত্রণালয়, ব্যাংক বা জেলা…"
+                        placeholderTextColor="#94A3B8"
+                        style={[styles.searchPillInput, { color: '#0F172A', fontSize: 13.5 }]}
+                      />
+                      <PressScale
+                        onPress={() => {
+                          setSearchQuery(heroSearch.trim());
+                          setJobViewMode('all');
+                          setTab('চাকরি');
+                        }}
+                        style={{
+                          backgroundColor: '#1E3A8A',
+                          borderRadius: 11,
+                          paddingHorizontal: 13,
+                          paddingVertical: 8,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <ShimmerSweep width={100} />
+                        <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12.5 }}>খুঁজুন</Text>
+                      </PressScale>
+                    </View>
+
                     <PressScale
                       onPress={() => {
-                        setSearchQuery(heroSearch.trim());
-                        setJobViewMode('all');
                         setTab('চাকরি');
+                        setFilterSheetOpen(true);
                       }}
-                      style={[styles.searchGoBtn, { backgroundColor: '#3730A3', overflow: 'hidden' }]}
+                      style={{
+                        width: 44,
+                        borderRadius: 14,
+                        backgroundColor: 'rgba(255,255,255,0.16)',
+                        borderWidth: 1,
+                        borderColor: 'rgba(255,255,255,0.24)',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
                     >
-                      <ShimmerSweep width={120} />
-                      <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
-                        {tr(lang, 'খুঁজুন', 'Search')}
-                      </Text>
+                      <Filter size={17} color="#FFFFFF" />
+                      {activeAdvancedFilterCount > 0 && (
+                        <View style={styles.notifDot}>
+                          <Text style={styles.notifDotText}>{activeAdvancedFilterCount}</Text>
+                        </View>
+                      )}
                     </PressScale>
                   </View>
                 </GradientBox>
               </Reveal>
 
-              {/* Horizontal Quick Feature Chips (All Website Tools) */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 9, paddingVertical: 4 }}
-                style={{ marginBottom: 12 }}
-              >
-                {[
-                  { icon: Film, fg: '#059669', bg: theme.successBg, bn: 'স্টাডি রিলস (৫০/দিন)', en: 'Study Reels', act: () => setSubRoute('রিলস') },
-                  { icon: Trophy, fg: '#4F46E5', bg: theme.primarySoft, bn: 'প্র্যাকটিস ও কুইজ', en: 'Practice & Quiz', act: () => setTab('প্র্যাকটিস') },
-                  { icon: Mic, fg: '#7C3AED', bg: theme.violetBg, bn: 'AI ভয়েস ভাইভা', en: 'AI Voice Viva', act: () => setTab('ভাইভা') },
-                  { icon: Newspaper, fg: '#0284C7', bg: theme.skyBg, bn: 'আজকের পত্রিকা', en: 'Newspapers', act: () => setTab('পত্রিকা') },
-                  { icon: GraduationCap, fg: '#059669', bg: theme.successBg, bn: 'JobMama Academy', en: 'Academy', act: () => setTab('Academy') },
-                  { icon: CalendarCheck, fg: '#D97706', bg: theme.warningBg, bn: 'পরীক্ষা ক্যালেন্ডার', en: 'Exam Calendar', act: () => setSubRoute('ক্যালেন্ডার') },
-                  { icon: Lock, fg: '#334155', bg: theme.chipBg, bn: 'পাসওয়ার্ড ভল্ট', en: 'Password Vault', act: () => setSubRoute('ভল্ট') },
-                ].map((q, i) => {
-                  const Icon = q.icon;
-                  return (
-                    <Pressable
-                      key={i}
-                      onPress={q.act}
-                      style={[styles.quickChip, { backgroundColor: theme.card, borderColor: theme.border }]}
-                    >
-                      <View style={[styles.quickChipIcon, { backgroundColor: q.bg }]}>
-                        <Icon size={15} color={q.fg} />
-                      </View>
-                      <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>
-                        {lang === 'en' ? q.en : q.bn}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-
-              {/* 2x2 KPI Stat Grid */}
-              <Reveal delay={120}>
-              <View style={styles.kpiGrid}>
-                <Pressable
-                  onPress={() => openPage('চাকরি', null, 'all')}
-                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-                >
-                  <View>
-                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'খোলা চাকরি', 'Open Jobs')}</Text>
-                    <CountUp value={jobs.length} format={(n) => bnNum(n, lang)} style={[styles.kpiVal, { color: theme.text }]} />
-                  </View>
-                  <View style={[styles.kpiIconBox, { backgroundColor: theme.primarySoft }]}>
-                    <Target size={18} color={theme.primary} />
-                  </View>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => openPage('চাকরি', null, 'all')}
-                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-                >
-                  <View>
-                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আজ প্রকাশিত', 'Today')}</Text>
-                    <CountUp value={todayPublishedCount} format={(n) => bnNum(n, lang)} style={[styles.kpiVal, { color: theme.text }]} />
-                  </View>
-                  <View style={[styles.kpiIconBox, { backgroundColor: theme.warningBg }]}>
-                    <Flame size={18} color={theme.warning} />
-                  </View>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => openPage('চাকরি', null, 'applications')}
-                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-                >
-                  <View>
-                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আবেদন ট্র্যাকার', 'Tracker')}</Text>
-                    <Text style={[styles.kpiVal, { color: theme.text }]}>
-                      {bnNum(privateData.applications.length, lang)}
-                    </Text>
-                  </View>
-                  <View style={[styles.kpiIconBox, { backgroundColor: theme.violetBg }]}>
-                    <ClipboardList size={18} color={theme.violet} />
-                  </View>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => setHomeFeedTab('deadlines')}
-                  style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-                >
-                  <View>
-                    <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আসন্ন ডেডলাইন', 'Due Soon')}</Text>
-                    <CountUp value={dueSoonJobs.length} format={(n) => bnNum(n, lang)} style={[styles.kpiVal, { color: theme.text }]} />
-                  </View>
-                  <View style={[styles.kpiIconBox, { backgroundColor: theme.successBg }]}>
-                    <CalendarCheck size={18} color={theme.success} />
-                  </View>
-                </Pressable>
-              </View>
-              </Reveal>
-
-              {/* Profile Readiness Bar */}
+              {/* Compact 1-Line Profile Match Bar */}
               {profileCompletion < 100 && (
-                <View style={[styles.profileBarCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <PressScale
+                  onPress={() => setSubRoute('প্রোফাইল')}
+                  style={[styles.profileBarCard, { backgroundColor: theme.card, borderColor: theme.border, paddingVertical: 11 }]}
+                >
                   <View style={{ flex: 1 }}>
-                    <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>
-                      {tr(
-                        lang,
-                        `প্রোফাইল সম্পূর্ণতা ${bnNum(profileCompletion, lang)}%`,
-                        `Profile ${profileCompletion}% complete`
-                      )}
-                    </Text>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ color: theme.text, fontWeight: '800', fontSize: 12.5 }}>
+                        নির্ভুল যোগ্যতা ম্যাচিং ও নোটিফিকেশনের জন্য প্রোফাইল সম্পূর্ণ করুন
+                      </Text>
+                      <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 12.5 }}>
+                        {bnNum(profileCompletion, 'bn')}%
+                      </Text>
+                    </View>
                     <AnimatedBar percent={profileCompletion} color={theme.primary} track={theme.chipBg} />
                   </View>
-                  <Pressable
-                    onPress={() => setSubRoute('প্রোফাইল')}
-                    style={[styles.searchGoBtn, { backgroundColor: theme.primary }]}
-                  >
-                    <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 12 }}>
-                      {tr(lang, 'আপডেট', 'Update')}
-                    </Text>
-                  </Pressable>
-                </View>
+                  <ChevronRight size={17} color={theme.primary} />
+                </PressScale>
               )}
 
-              {/* Segmented Feed Switcher */}
-              <View style={[styles.segmentWrap, { backgroundColor: theme.chipBg }]}>
-                <Pressable
-                  onPress={() => setHomeFeedTab('matches')}
-                  style={[styles.segmentBtn, homeFeedTab === 'matches' && { backgroundColor: theme.card }]}
-                >
-                  <Text
-                    style={{
-                      color: homeFeedTab === 'matches' ? theme.primary : theme.textMuted,
-                      fontWeight: '800',
-                      fontSize: 13,
-                    }}
-                  >
-                    {tr(lang, 'যোগ্যতার চাকরি', 'Best Matches')}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setHomeFeedTab('deadlines')}
-                  style={[
-                    styles.segmentBtn,
-                    { flexDirection: 'row', justifyContent: 'center', gap: 6 },
-                    homeFeedTab === 'deadlines' && { backgroundColor: theme.card },
-                  ]}
-                >
-                  <BlinkingDot size={7} color="#EF4444" haloColor="rgba(239, 68, 68, 0.38)" />
-                  <Text
-                    style={{
-                      color: homeFeedTab === 'deadlines' ? theme.danger : theme.textMuted,
-                      fontWeight: '800',
-                      fontSize: 13,
-                    }}
-                  >
-                    {tr(lang, `আসন্ন ডেডলাইন (${bnNum(dueIn7dCount, lang)})`, `Deadlines (${dueIn7dCount})`)}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {/* Dual Publishing Switcher: Post-by-Post vs Consolidated Full Circular */}
+              {/* Dual Circular Mode Switcher: Post-by-Post vs Consolidated Full Circular */}
               <View
                 style={{
                   flexDirection: 'row',
@@ -1836,7 +1963,7 @@ function JobMamaShell() {
                   borderWidth: 1,
                   borderRadius: 15,
                   padding: 4,
-                  marginBottom: 12,
+                  marginBottom: 10,
                 }}
               >
                 <Pressable
@@ -1856,7 +1983,7 @@ function JobMamaShell() {
                       fontSize: 12.5,
                     }}
                   >
-                    {tr(lang, 'পদ অনুযায়ী আলাদা', 'Post-by-Post')}
+                    পদ অনুযায়ী আলাদা ({bnNum(jobs.length, 'bn')})
                   </Text>
                 </Pressable>
                 <Pressable
@@ -1880,7 +2007,58 @@ function JobMamaShell() {
                       fontSize: 12.5,
                     }}
                   >
-                    {tr(lang, `সামগ্রিক বিজ্ঞপ্তি (${bnNum(allCircularGroups.length, lang)})`, `Full Circulars (${allCircularGroups.length})`)}
+                    সামগ্রিক বিজ্ঞপ্তি ({bnNum(allCircularGroups.length, 'bn')})
+                  </Text>
+                </Pressable>
+              </View>
+
+              {/* 3-Way Feed Lens Switcher */}
+              <View style={[styles.segmentWrap, { backgroundColor: theme.chipBg, marginBottom: 12 }]}>
+                <Pressable
+                  onPress={() => setHomeFeedTab('matches')}
+                  style={[styles.segmentBtn, homeFeedTab === 'matches' && { backgroundColor: theme.card }]}
+                >
+                  <Text
+                    style={{
+                      color: homeFeedTab === 'matches' ? theme.primary : theme.textMuted,
+                      fontWeight: '800',
+                      fontSize: 12.2,
+                    }}
+                  >
+                    যোগ্যতার চাকরি
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setHomeFeedTab('deadlines')}
+                  style={[
+                    styles.segmentBtn,
+                    { flexDirection: 'row', justifyContent: 'center', gap: 5 },
+                    homeFeedTab === 'deadlines' && { backgroundColor: theme.card },
+                  ]}
+                >
+                  <BlinkingDot size={6} color="#EF4444" haloColor="rgba(239, 68, 68, 0.38)" />
+                  <Text
+                    style={{
+                      color: homeFeedTab === 'deadlines' ? theme.danger : theme.textMuted,
+                      fontWeight: '800',
+                      fontSize: 12.2,
+                    }}
+                  >
+                    আসন্ন ডেডলাইন ({bnNum(dueIn7dCount, 'bn')})
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setHomeFeedTab('recent')}
+                  style={[styles.segmentBtn, homeFeedTab === 'recent' && { backgroundColor: theme.card }]}
+                >
+                  <Text
+                    style={{
+                      color: homeFeedTab === 'recent' ? theme.primary : theme.textMuted,
+                      fontWeight: '800',
+                      fontSize: 12.2,
+                    }}
+                  >
+                    সাম্প্রতিক ({bnNum(todayPublishedCount || jobs.length, 'bn')})
                   </Text>
                 </Pressable>
               </View>
@@ -1888,16 +2066,16 @@ function JobMamaShell() {
               <View style={styles.rowBetween}>
                 <Text style={[styles.secTitle, { color: theme.text }]}>
                   {homeFeedTab === 'matches'
-                    ? tr(lang, 'আপনার জন্য বাছাইকৃত', 'Recommended For You')
-                    : tr(lang, 'কাছাকাছি শেষ তারিখ', 'Closing Soon')}
+                    ? 'আপনার যোগ্যতা অনুযায়ী বাছাইকৃত'
+                    : homeFeedTab === 'deadlines'
+                      ? 'দ্রুত আবেদনের সময় শেষ হচ্ছে'
+                      : 'সর্বশেষ প্রকাশিত নিয়োগসমূহ'}
                 </Text>
                 <Pressable
                   onPress={() => openPage('চাকরি', null, homeFeedTab === 'matches' ? 'eligible' : 'all')}
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}
                 >
-                  <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 13 }}>
-                    {tr(lang, 'সব দেখুন', 'See All')}
-                  </Text>
+                  <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12.5 }}>সব দেখুন</Text>
                   <ArrowUpRight size={15} color={theme.primary} />
                 </Pressable>
               </View>
@@ -1905,7 +2083,7 @@ function JobMamaShell() {
               {jobsError && (
                 <View style={[styles.surfaceCard, { backgroundColor: theme.dangerBg, borderColor: theme.danger, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
                   <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 13 }}>
-                    {tr(lang, 'সংযোগ বিচ্ছিন্ন হয়েছে।', 'Offline — showing cached jobs.')}
+                    সংযোগ বিচ্ছিন্ন — সংরক্ষিত সার্কুলার দেখানো হচ্ছে।
                   </Text>
                   <Pressable onPress={() => void loadAllData(token)}>
                     <RefreshCw size={16} color={theme.danger} />
@@ -1920,27 +2098,25 @@ function JobMamaShell() {
                   <Skeleton color={theme.chipBg} />
                 </>
               ) : circularDisplayMode === 'circular' ? (
-                (homeFeedTab === 'matches' ? homeMatchCircularGroups : homeDeadlineCircularGroups)
-                  .slice(0, 12)
+                (homeFeedTab === 'matches'
+                  ? homeMatchCircularGroups
+                  : homeFeedTab === 'deadlines'
+                    ? homeDeadlineCircularGroups
+                    : allCircularGroups
+                )
+                  .slice(0, 14)
                   .map((g, idx) => renderCircularGroupCard(g, idx))
               ) : homeFeedTab === 'matches' ? (
-                (matchedJobs.length > 0 ? matchedJobs : evaluatedJobs).slice(0, 12).map(renderAnimated)
+                (matchedJobs.length > 0 ? matchedJobs : evaluatedJobs).slice(0, 14).map(renderAnimated)
+              ) : homeFeedTab === 'deadlines' ? (
+                dueSoonJobs.slice(0, 14).map(renderAnimated)
               ) : (
-                dueSoonJobs.slice(0, 12).map(renderAnimated)
+                [...evaluatedJobs]
+                  .sort((a, b) => (b.job.published_at || '').localeCompare(a.job.published_at || ''))
+                  .slice(0, 14)
+                  .map(renderAnimated)
               )}
             </ScrollView>
-
-            {/* Clean Floating AI Career Mentor Button (Never overlaps bottom tab bar) */}
-            <Pressable
-              onPress={() => setSubRoute('মেন্টর')}
-              style={({ pressed }) => [
-                styles.fabMentor,
-                { backgroundColor: theme.primary, transform: [{ scale: pressed ? 0.95 : 1 }] },
-              ]}
-            >
-              <Sparkles size={18} color="#FFFFFF" />
-              <Text style={styles.fabMentorText}>{tr(lang, 'AI মেন্টর', 'AI Mentor')}</Text>
-            </Pressable>
           </View>
         )}
 
@@ -1966,11 +2142,52 @@ function JobMamaShell() {
                 </View>
                 <Pressable
                   onPress={() => setFilterSheetOpen(true)}
-                  style={[styles.filterBtn, { backgroundColor: theme.primarySoft }]}
+                  style={[
+                    styles.filterBtn,
+                    {
+                      backgroundColor: activeAdvancedFilterCount > 0 ? theme.primary : theme.primarySoft,
+                      width: 'auto',
+                      paddingHorizontal: 12,
+                      flexDirection: 'row',
+                      gap: 5,
+                    },
+                  ]}
                 >
-                  <Filter size={16} color={theme.primary} />
+                  <Filter size={15} color={activeAdvancedFilterCount > 0 ? '#FFFFFF' : theme.primary} />
+                  <Text
+                    style={{
+                      color: activeAdvancedFilterCount > 0 ? '#FFFFFF' : theme.primary,
+                      fontSize: 12,
+                      fontWeight: '800',
+                    }}
+                  >
+                    ফিল্টার{activeAdvancedFilterCount > 0 ? ` (${bnNum(activeAdvancedFilterCount, 'bn')})` : ''}
+                  </Text>
                 </Pressable>
               </View>
+
+              {/* Active Advanced Filter Summary Bar */}
+              {activeAdvancedFilterCount > 0 && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
+                  <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '800', flex: 1 }} numberOfLines={1}>
+                    সক্রিয় ফিল্টার: {[
+                      catFilter !== 'all' ? catLabel(catFilter) : '',
+                      eduFilter !== 'all' ? eduFilter.toUpperCase() : '',
+                      gradeFilter !== 'all' ? gradeFilter.replace('g', 'গ্রেড ') : '',
+                      districtFilter.trim(),
+                      deadlineFilter !== 'all' ? deadlineFilter : '',
+                      expFilter === 'fresher' ? 'অভিজ্ঞতা ছাড়া' : expFilter === 'experienced' ? 'অভিজ্ঞ' : '',
+                      onlyEligibleFilter ? 'শুধু যোগ্য' : '',
+                      onlyVerifiedFilter ? 'যাচাইকৃত' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </Text>
+                  <Pressable onPress={resetAllJobFilters}>
+                    <Text style={{ color: theme.danger, fontSize: 11.5, fontWeight: '900' }}>সব মুছুন ✕</Text>
+                  </Pressable>
+                </View>
+              )}
 
               {/* Sub-mode tabs: All / Eligible / Saved / Applications */}
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
@@ -2203,12 +2420,9 @@ function JobMamaShell() {
         {!subRoute && tab === 'ভাইভা' && (
           <MentorScreen token={token} theme={theme} lang={lang} initialMode="viva" />
         )}
-
-        {/* ───────────── TAB 6: NEWSPAPER LIBRARY ───────────── */}
-        {!subRoute && tab === 'পত্রিকা' && <NewspapersScreen token={token} theme={theme} lang={lang} />}
       </Reveal>
 
-      {/* Screen-Friendly Safe Bottom 5-Tab Bar */}
+      {/* Spacious, Clean 5-Tab Bottom Navigation Bar */}
       <View
         style={[
           styles.bottomBar,
@@ -2224,9 +2438,8 @@ function JobMamaShell() {
             { id: 'হোম' as const, bn: 'হোম', en: 'Home', Icon: Home },
             { id: 'চাকরি' as const, bn: 'চাকরি', en: 'Jobs', Icon: Search },
             { id: 'Academy' as const, bn: 'Academy', en: 'Academy', Icon: GraduationCap },
-            { id: 'প্র্যাকটিস' as const, bn: 'প্র্যাকটিস', en: 'Practice', Icon: Trophy },
+            { id: 'প্র্যাকটিস' as const, bn: 'এমসিকিউ', en: 'MCQs', Icon: Trophy },
             { id: 'ভাইভা' as const, bn: 'ভাইভা', en: 'Viva', Icon: Mic },
-            { id: 'পত্রিকা' as const, bn: 'পত্রিকা', en: 'Papers', Icon: Newspaper },
           ] as const
         ).map((item) => {
           const active = !subRoute && tab === item.id;
@@ -2318,25 +2531,25 @@ function JobMamaShell() {
               {tr(lang, 'স্মার্ট ক্যারিয়ার টুলস', 'SMART CAREER TOOLS')}
             </Text>
 
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 12 }}>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 9, paddingBottom: 12 }}>
               {[
+                {
+                  Icon: Newspaper,
+                  fg: '#0284C7',
+                  bg: theme.skyBg,
+                  bn: 'আজকের দৈনিক পত্রিকা (HD)',
+                  subBn: 'প্রথম আলো, ডেইলি স্টারসহ সব ই-পেপার পড়ুন',
+                  en: 'Daily Newspapers (HD)',
+                  act: () => openPage(undefined, 'পত্রিকা'),
+                },
                 {
                   Icon: Film,
                   fg: '#059669',
                   bg: theme.successBg,
                   bn: 'স্টাডি রিলস',
-                  subBn: 'দৈনিক ৫০টি শিক্ষামূলক ও মোটিভেশনাল শর্টস',
+                  subBn: 'দৈনিক ৫০টি শিক্ষামূলক ও প্রস্তুতিমূলক শর্টস',
                   en: 'Study Reels (50/day)',
                   act: () => openPage(undefined, 'রিলস'),
-                },
-                {
-                  Icon: Sparkles,
-                  fg: '#4F46E5',
-                  bg: theme.primarySoft,
-                  bn: 'AI ক্যারিয়ার মেন্টর',
-                  subBn: 'যেকোনো প্রশ্ন ও ক্যারিয়ার গাইডলাইন চ্যাট',
-                  en: 'AI Career Mentor',
-                  act: () => openPage(undefined, 'মেন্টর'),
                 },
                 {
                   Icon: Bookmark,
@@ -2348,36 +2561,18 @@ function JobMamaShell() {
                   act: () => openPage('চাকরি', null, 'saved'),
                 },
                 {
-                  Icon: CalendarCheck,
-                  fg: '#D97706',
-                  bg: theme.warningBg,
-                  bn: 'পরীক্ষা ক্যালেন্ডার',
-                  subBn: 'আসন্ন সরকারি ও ব্যাংক পরীক্ষার সময়সূচি',
-                  en: 'Exam Calendar',
-                  act: () => openPage(undefined, 'ক্যালেন্ডার'),
-                },
-                {
                   Icon: Bell,
                   fg: '#E11D48',
                   bg: theme.dangerBg,
                   bn: 'নোটিফিকেশন ও অ্যালার্ট মোড',
                   subBn:
                     alertMode === 'both'
-                      ? 'দুই ভাবেই অ্যালার্ট চালু আছে ⭐'
+                      ? 'দুই ভাবেই অ্যালার্ট সক্রিয় ⭐'
                       : alertMode === 'circular'
-                        ? 'সামগ্রিক বিজ্ঞপ্তি অ্যালার্ট চালু'
-                        : 'পদ অনুযায়ী অ্যালার্ট চালু',
+                        ? 'সামগ্রিক বিজ্ঞপ্তি অ্যালার্ট সক্রিয়'
+                        : 'পদ অনুযায়ী অ্যালার্ট সক্রিয়',
                   en: 'Notifications & Alert Mode',
                   act: () => openPage(undefined, 'নোটিফিকেশন'),
-                },
-                {
-                  Icon: Lock,
-                  fg: '#0284C7',
-                  bg: theme.skyBg,
-                  bn: 'পাসওয়ার্ড ভল্ট',
-                  subBn: 'টেলিটক ও চাকরির ইউজার আইডি সংরক্ষণ',
-                  en: 'Encrypted Password Vault',
-                  act: () => openPage(undefined, 'ভল্ট'),
                 },
                 ...(user.is_admin
                   ? [
@@ -2765,6 +2960,43 @@ function JobMamaShell() {
                       {tr(lang, 'মূল সার্কুলার / বিজ্ঞপ্তি দেখুন', 'View Official Circular / PDF')}
                     </Text>
                   </Pressable>
+
+                  {/* Cross-Link to Consolidated Full Circular when this post belongs to a multi-post circular */}
+                  {(() => {
+                    const parentGrp = allCircularGroups.find((g) =>
+                      g.items.some((it) => it.job.source_url === selectedJob.source_url)
+                    );
+                    if (!parentGrp || parentGrp.items.length <= 1) return null;
+                    return (
+                      <PressScale
+                        onPress={() => {
+                          setSelectedJob(null);
+                          setSelectedCircularGroupKey(parentGrp.key);
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 10,
+                          padding: 13,
+                          borderRadius: 14,
+                          borderWidth: 1,
+                          borderColor: theme.primary,
+                          backgroundColor: theme.cardAlt,
+                        }}
+                      >
+                        <Layers size={18} color={theme.primary} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 13 }}>
+                            এই প্রতিষ্ঠানের সামগ্রিক বিজ্ঞপ্তি ও সব পদ দেখুন ({bnNum(parentGrp.items.length, 'bn')}টি পদ)
+                          </Text>
+                          <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 1 }}>
+                            {parentGrp.headline}
+                          </Text>
+                        </View>
+                        <ChevronRight size={17} color={theme.primary} />
+                      </PressScale>
+                    );
+                  })()}
                 </View>
               </View>
             </ScrollView>
@@ -2808,34 +3040,350 @@ function JobMamaShell() {
         </View>
       </Modal>
 
-      {/* District Filter Sheet */}
+      {/* Detailed Multi-Criteria Job Filtering Studio Bottom Sheet */}
       <Modal visible={filterSheetOpen} transparent animationType="slide" onRequestClose={() => setFilterSheetOpen(false)}>
         <View style={styles.sheetOverlay}>
-          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: botPad + 16 }]}>
-            <Text style={[styles.cardSubHead, { color: theme.text }]}>{tr(lang, 'জেলা ভিত্তিক ফিল্টার', 'Filter by District')}</Text>
-            <TextInput
-              value={districtFilter}
-              onChangeText={setDistrictFilter}
-              placeholder={tr(lang, 'জেলার নাম লিখুন (যেমন: ঢাকা, চট্টগ্রাম)', 'Enter district (e.g. Dhaka)')}
-              placeholderTextColor={theme.textMuted}
-              style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
-            />
-            <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Pressable style={{ flex: 1 }} onPress={() => setFilterSheetOpen(false)} />
+          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: botPad + 16, maxHeight: '88%' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <View>
+                <Text style={{ color: theme.text, fontSize: 17, fontWeight: '900' }}>বিস্তারিত চাকরি ফিল্টার</Text>
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                  খাত, যোগ্যতা, গ্রেড, বিভাগ, জেলা ও ডেডলাইন অনুযায়ী খুঁজুন
+                </Text>
+              </View>
               <Pressable
-                onPress={() => {
-                  setDistrictFilter('');
-                  setCatFilter('all');
-                  setFilterSheetOpen(false);
-                }}
-                style={[styles.secondaryCta, { backgroundColor: theme.chipBg, flex: 1 }]}
+                onPress={() => setFilterSheetOpen(false)}
+                style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
               >
-                <Text style={{ color: theme.text, fontWeight: '800' }}>{tr(lang, 'রিসেট', 'Reset')}</Text>
+                <X size={17} color={theme.text} />
+              </Pressable>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingBottom: 10 }}>
+              {/* 1. Sort Order */}
+              <View>
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', marginBottom: 7 }}>
+                  ১. সাজানোর ক্রম
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                  {(
+                    [
+                      ['match', 'আমার যোগ্যতা আগে'],
+                      ['deadline', 'ডেডলাইন আগে শেষ হবে'],
+                      ['newest', 'সর্বশেষ প্রকাশিত আগে'],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const on = jobSort === id;
+                    return (
+                      <Pressable
+                        key={id}
+                        onPress={() => setJobSort(id)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 7,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: on ? theme.primary : theme.border,
+                          backgroundColor: on ? theme.primary : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 2. Job Sector */}
+              <View>
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', marginBottom: 7 }}>
+                  ২. চাকরির ধরন / খাত
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                  {(
+                    [
+                      ['all', 'সব খাত'],
+                      ['government', 'সরকারি'],
+                      ['bank', 'ব্যাংক'],
+                      ['private', 'বেসরকারি'],
+                      ['teaching', 'শিক্ষকতা / NTRCA'],
+                      ['ngo', 'এনজিও'],
+                      ['it', 'আইটি ও প্রকৌশল'],
+                      ['university', 'বিশ্ববিদ্যালয়'],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const on = catFilter === id;
+                    return (
+                      <Pressable
+                        key={id}
+                        onPress={() => setCatFilter(id)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: on ? theme.primary : theme.border,
+                          backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? theme.primary : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 3. Education Qualification */}
+              <View>
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', marginBottom: 7 }}>
+                  ৩. শিক্ষাগত যোগ্যতা
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                  {(
+                    [
+                      ['all', 'সব যোগ্যতা'],
+                      ['ssc', 'এসএসসি / সমমান'],
+                      ['hsc', 'এইচএসসি / সমমান'],
+                      ['diploma', 'ডিপ্লোমা ইঞ্জিনিয়ারিং'],
+                      ['bachelors', 'স্নাতক / অনার্স / BSc / BBA'],
+                      ['masters', 'স্নাতকোত্তর / মাস্টার্স'],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const on = eduFilter === id;
+                    return (
+                      <Pressable
+                        key={id}
+                        onPress={() => setEduFilter(id)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: on ? theme.primary : theme.border,
+                          backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? theme.primary : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 4. Government Pay Grade */}
+              <View>
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', marginBottom: 7 }}>
+                  ৪. সরকারি বেতন গ্রেড
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                  {(
+                    [
+                      ['all', 'সব গ্রেড'],
+                      ['g9', '৯ম গ্রেড (১ম শ্রেণি)'],
+                      ['g10', '১০ম গ্রেড'],
+                      ['g11_12', '১১তম–১২তম গ্রেড'],
+                      ['g13_16', '১৩তম–১৬তম গ্রেড'],
+                      ['g17_20', '১৭তম–২০তম গ্রেড'],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const on = gradeFilter === id;
+                    return (
+                      <Pressable
+                        key={id}
+                        onPress={() => setGradeFilter(id)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: on ? theme.primary : theme.border,
+                          backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? theme.primary : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 5. Deadline & Experience */}
+              <View>
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', marginBottom: 7 }}>
+                  ৫. ডেডলাইন ও অভিজ্ঞতা
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 8 }}>
+                  {(
+                    [
+                      ['all', 'সব সময়সীমা'],
+                      ['3d', 'আগামী ৩ দিনে শেষ'],
+                      ['7d', 'আগামী ৭ দিনে শেষ'],
+                      ['15d', 'আগামী ১৫ দিনে শেষ'],
+                      ['new7d', 'নতুন প্রকাশিত (৭ দিন)'],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const on = deadlineFilter === id;
+                    return (
+                      <Pressable
+                        key={id}
+                        onPress={() => setDeadlineFilter(id)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: on ? theme.danger : theme.border,
+                          backgroundColor: on ? theme.dangerBg : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? theme.danger : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                  {(
+                    [
+                      ['all', 'অভিজ্ঞতা: সব'],
+                      ['fresher', 'অভিজ্ঞতা ছাড়া (Fresher)'],
+                      ['experienced', 'অভিজ্ঞতাসম্পন্ন'],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const on = expFilter === id;
+                    return (
+                      <Pressable
+                        key={id}
+                        onPress={() => setExpFilter(id)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: on ? theme.success : theme.border,
+                          backgroundColor: on ? theme.successBg : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? theme.success : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* 6. Division Quick Chips + District Search */}
+              <View>
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', marginBottom: 7 }}>
+                  ৬. বিভাগ ও জেলা
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+                  <Pressable
+                    onPress={() => setDistrictFilter('')}
+                    style={{
+                      paddingHorizontal: 11,
+                      paddingVertical: 6,
+                      borderRadius: 11,
+                      marginRight: 6,
+                      backgroundColor: !districtFilter ? theme.primary : theme.chipBg,
+                    }}
+                  >
+                    <Text style={{ color: !districtFilter ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>
+                      সারা বাংলাদেশ
+                    </Text>
+                  </Pressable>
+                  {BD_DIVISIONS.map((div) => {
+                    const on = districtFilter.trim() === div;
+                    return (
+                      <Pressable
+                        key={div}
+                        onPress={() => setDistrictFilter(on ? '' : div)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 6,
+                          borderRadius: 11,
+                          marginRight: 6,
+                          backgroundColor: on ? theme.primary : theme.chipBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}>
+                          {div}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+                <TextInput
+                  value={districtFilter}
+                  onChangeText={setDistrictFilter}
+                  placeholder="যেকোনো জেলার নাম লিখুন (যেমন: ময়মনসিংহ, কুমিল্লা, বগুড়া)…"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text, marginBottom: 0 }]}
+                />
+              </View>
+
+              {/* 7. Smart Switches */}
+              <View
+                style={{
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  backgroundColor: theme.inputBg,
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                }}
+              >
+                <View style={styles.toggleRow}>
+                  <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', flex: 1 }}>
+                    শুধু আমার ১০০% যোগ্যতার চাকরি দেখান
+                  </Text>
+                  <Switch
+                    value={onlyEligibleFilter}
+                    onValueChange={setOnlyEligibleFilter}
+                    trackColor={{ false: theme.border, true: theme.primary }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+                <View style={styles.toggleRow}>
+                  <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', flex: 1 }}>
+                    শুধু অফিশিয়াল যাচাইকৃত (Verified) সার্কুলার
+                  </Text>
+                  <Switch
+                    value={onlyVerifiedFilter}
+                    onValueChange={setOnlyVerifiedFilter}
+                    trackColor={{ false: theme.border, true: theme.success }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+              </View>
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', gap: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.border }}>
+              <Pressable
+                onPress={resetAllJobFilters}
+                style={[styles.secondaryCta, { backgroundColor: theme.chipBg, flex: 0.75 }]}
+              >
+                <Text style={{ color: theme.text, fontWeight: '800', fontSize: 13 }}>সব রিসেট</Text>
               </Pressable>
               <Pressable
                 onPress={() => setFilterSheetOpen(false)}
-                style={[styles.primaryCta, { backgroundColor: theme.primary, flex: 1 }]}
+                style={[styles.primaryCta, { backgroundColor: theme.primary, flex: 1.4 }]}
               >
-                <Text style={styles.primaryCtaText}>{tr(lang, 'প্রয়োগ করুন', 'Apply')}</Text>
+                <Text style={styles.primaryCtaText}>
+                  {bnNum(circularDisplayMode === 'circular' ? filteredCircularGroups.length : filteredJobs.length, 'bn')}টি সার্কুলার দেখুন
+                </Text>
               </Pressable>
             </View>
           </View>

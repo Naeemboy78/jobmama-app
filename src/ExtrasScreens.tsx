@@ -46,6 +46,13 @@ import {
 import { API_URL, WEB_URL, apiFetch, bnNum } from './api';
 import { pdfJsReaderHtml } from './mediaHtml';
 import { tr, type AppTheme, type Lang } from './theme';
+import {
+  MEGA_SUBJECTS,
+  getMegaBankTotalCount,
+  sampleMegaMcqs,
+  type MegaMcqItem,
+  type MegaMcqSubjectId,
+} from '../../src/mcqMegaBank';
 
 /* ───────────────────────── 1. NEWSPAPER LIBRARY (PDF.js High-DPI Pinch Zoom) ───────────────────────── */
 
@@ -379,7 +386,51 @@ export function QuizScreen({
   presetNodeId?: string;
   presetTopicTitle?: string;
 }) {
-  const [subTab, setSubTab] = useState<'practice' | 'daily' | 'ca' | 'leaderboard'>('practice');
+  const [subTab, setSubTab] = useState<'mega' | 'practice' | 'daily' | 'ca' | 'leaderboard'>(
+    presetNodeId ? 'practice' : 'mega'
+  );
+
+  // 165,000+ Subject-Wise, Topic-Wise & Past-Year Mega MCQ Bank
+  const [megaSubject, setMegaSubject] = useState<MegaMcqSubjectId | 'all'>('all');
+  const [megaTopic, setMegaTopic] = useState<string>('all');
+  const [megaOnlyPyq, setMegaOnlyPyq] = useState<boolean>(false);
+  const [megaMode, setMegaMode] = useState<'practice' | 'test'>('practice');
+  const [megaCount, setMegaCount] = useState<number>(20);
+  const [megaItems, setMegaItems] = useState<MegaMcqItem[]>(() =>
+    sampleMegaMcqs({ count: 20, sessionSeed: Date.now() })
+  );
+  const [megaAns, setMegaAns] = useState<Record<string, number>>({});
+  const [megaSubmitted, setMegaSubmitted] = useState<boolean>(false);
+
+  const activeMegaSubjectObj = MEGA_SUBJECTS.find((s) => s.id === megaSubject) || null;
+  const megaTotalCount = getMegaBankTotalCount({
+    subjectId: megaSubject,
+    topicId: megaTopic,
+    onlyPastYear: megaOnlyPyq,
+  });
+
+  const generateNewMegaQuiz = (next?: {
+    subj?: MegaMcqSubjectId | 'all';
+    top?: string;
+    pyq?: boolean;
+    cnt?: number;
+  }) => {
+    const s = next?.subj ?? megaSubject;
+    const t = next?.top ?? megaTopic;
+    const p = next?.pyq ?? megaOnlyPyq;
+    const c = next?.cnt ?? megaCount;
+    setMegaItems(
+      sampleMegaMcqs({
+        subjectId: s,
+        topicId: t,
+        onlyPastYear: p,
+        count: c,
+        sessionSeed: Date.now() + Math.floor(Math.random() * 99999),
+      })
+    );
+    setMegaAns({});
+    setMegaSubmitted(false);
+  };
 
   // 16-Exam Practice & Model Test (`/academy/quiz` + `/academy/quiz/count`)
   const [catalogExams, setCatalogExams] = useState<{ exam_id: string; name_bn: string; name_en: string }[]>([]);
@@ -418,7 +469,7 @@ export function QuizScreen({
       setNodeId(presetNodeId || '');
       setTopicTitle(presetTopicTitle || '');
       setAttemptSession(null);
-      setSubTab('practice');
+      setSubTab(presetNodeId ? 'practice' : 'mega');
     }
   }, [presetExamId, presetNodeId, presetTopicTitle]);
 
@@ -585,7 +636,8 @@ export function QuizScreen({
       {/* Sub-navigation tabs */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
         {([
-          ['practice', 'প্র্যাকটিস ও মডেল টেস্ট', 'Practice & Model Test'],
+          ['mega', '১.৬৫ লক্ষ+ বিগত সাল ও বিষয়ভিত্তিক MCQ', '165K+ Subject & PYQ Bank'],
+          ['practice', 'সিলেবাস মডেল টেস্ট', 'Exam Syllabus Quiz'],
           ['daily', 'আজকের লাইভ কুইজ', 'Daily Live Quiz'],
           ['ca', 'কারেন্ট অ্যাফেয়ার্স', 'Current Affairs'],
           ['leaderboard', 'লিডারবোর্ড', 'Leaderboard'],
@@ -611,6 +663,296 @@ export function QuizScreen({
           );
         })}
       </ScrollView>
+
+      {/* 0. 165,000+ SUBJECT, TOPIC & PAST-YEAR MEGA MCQ BANK */}
+      {subTab === 'mega' && (
+        <>
+          <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <Text style={[styles.cardTitle, { color: theme.text, flex: 1 }]}>
+                বিষয় ও টপিকভিত্তিক বিগত সালের প্রশ্নব্যাংক
+              </Text>
+              <View style={{ backgroundColor: theme.primarySoft, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
+                <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '900' }}>
+                  {bnNum(megaTotalCount, lang)}+ MCQ
+                </Text>
+              </View>
+            </View>
+            <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 10 }}>
+              বিসিএস (১০ম–৪৬তম), প্রাইমারি, NTRCA, বাংলাদেশ ব্যাংক, সমন্বিত ব্যাংক, মন্ত্রণালয় ও ভর্তি প্রস্তুতি
+            </Text>
+
+            {/* Subject Pills */}
+            <Text style={{ color: theme.textSub, fontSize: 11.5, fontWeight: '800', marginBottom: 6 }}>
+              ১. বিষয় নির্বাচন করুন:
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+              <Pressable
+                onPress={() => {
+                  setMegaSubject('all');
+                  setMegaTopic('all');
+                  generateNewMegaQuiz({ subj: 'all', top: 'all' });
+                }}
+                style={[styles.chip, { backgroundColor: megaSubject === 'all' ? theme.primary : theme.chipBg }]}
+              >
+                <Text style={{ color: megaSubject === 'all' ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+                  সব বিষয় একত্রে
+                </Text>
+              </Pressable>
+              {MEGA_SUBJECTS.map((s) => {
+                const on = megaSubject === s.id;
+                return (
+                  <Pressable
+                    key={s.id}
+                    onPress={() => {
+                      setMegaSubject(s.id);
+                      setMegaTopic('all');
+                      generateNewMegaQuiz({ subj: s.id, top: 'all' });
+                    }}
+                    style={[styles.chip, { backgroundColor: on ? theme.primary : theme.chipBg }]}
+                  >
+                    <Text style={{ color: on ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+                      {s.titleBn}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {/* Granular Topic Pills when a Subject is chosen */}
+            {activeMegaSubjectObj && (
+              <>
+                <Text style={{ color: theme.textSub, fontSize: 11.5, fontWeight: '800', marginBottom: 6 }}>
+                  ২. অধ্যায় / টপিক নির্বাচন করুন:
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                  <Pressable
+                    onPress={() => {
+                      setMegaTopic('all');
+                      generateNewMegaQuiz({ top: 'all' });
+                    }}
+                    style={[styles.chip, { backgroundColor: megaTopic === 'all' ? theme.success : theme.chipBg }]}
+                  >
+                    <Text style={{ color: megaTopic === 'all' ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
+                      সব টপিক
+                    </Text>
+                  </Pressable>
+                  {activeMegaSubjectObj.topics.map((tp) => {
+                    const on = megaTopic === tp.id;
+                    return (
+                      <Pressable
+                        key={tp.id}
+                        onPress={() => {
+                          setMegaTopic(tp.id);
+                          generateNewMegaQuiz({ top: tp.id });
+                        }}
+                        style={[styles.chip, { backgroundColor: on ? theme.success : theme.chipBg }]}
+                      >
+                        <Text style={{ color: on ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
+                          {tp.titleBn}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </>
+            )}
+
+            {/* Past-Year Filter & Exam Mode */}
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 9 }}>
+              <Pressable
+                onPress={() => {
+                  setMegaOnlyPyq(false);
+                  generateNewMegaQuiz({ pyq: false });
+                }}
+                style={[
+                  styles.subTabBtn,
+                  {
+                    backgroundColor: !megaOnlyPyq ? theme.primarySoft : theme.inputBg,
+                    borderColor: !megaOnlyPyq ? theme.primary : theme.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: !megaOnlyPyq ? theme.primary : theme.textSub, fontSize: 11.5, fontWeight: '800' }}>
+                  বিগত সাল + মডেল
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setMegaOnlyPyq(true);
+                  generateNewMegaQuiz({ pyq: true });
+                }}
+                style={[
+                  styles.subTabBtn,
+                  {
+                    backgroundColor: megaOnlyPyq ? theme.primarySoft : theme.inputBg,
+                    borderColor: megaOnlyPyq ? theme.primary : theme.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: megaOnlyPyq ? theme.primary : theme.textSub, fontSize: 11.5, fontWeight: '800' }}>
+                  শুধু বিগত সালের প্রশ্ন
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+              <Pressable
+                onPress={() => {
+                  setMegaMode('practice');
+                  setMegaSubmitted(false);
+                }}
+                style={[
+                  styles.subTabBtn,
+                  {
+                    backgroundColor: megaMode === 'practice' ? theme.primarySoft : theme.inputBg,
+                    borderColor: megaMode === 'practice' ? theme.primary : theme.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: megaMode === 'practice' ? theme.primary : theme.textSub, fontSize: 11.5, fontWeight: '800' }}>
+                  তাৎক্ষণিক ব্যাখ্যাসহ
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setMegaMode('test');
+                  setMegaAns({});
+                  setMegaSubmitted(false);
+                }}
+                style={[
+                  styles.subTabBtn,
+                  {
+                    backgroundColor: megaMode === 'test' ? theme.primarySoft : theme.inputBg,
+                    borderColor: megaMode === 'test' ? theme.primary : theme.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: megaMode === 'test' ? theme.primary : theme.textSub, fontSize: 11.5, fontWeight: '800' }}>
+                  মডেল টেস্ট (-০.২৫)
+                </Text>
+              </Pressable>
+            </View>
+
+            {/* Question Count + New Set Trigger */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7 }}>
+              {[10, 20, 30, 50, 100].map((n) => (
+                <Pressable
+                  key={n}
+                  onPress={() => {
+                    setMegaCount(n);
+                    generateNewMegaQuiz({ cnt: n });
+                  }}
+                  style={[styles.chip, { backgroundColor: megaCount === n ? theme.navy : theme.chipBg }]}
+                >
+                  <Text style={{ color: megaCount === n ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+                    {bnNum(n, lang)}টি
+                  </Text>
+                </Pressable>
+              ))}
+              <Pressable
+                onPress={() => generateNewMegaQuiz()}
+                style={[styles.primaryBtn, { backgroundColor: theme.primary, paddingVertical: 8, paddingHorizontal: 14, flex: 1 }]}
+              >
+                <RefreshCw size={14} color="#FFFFFF" />
+                <Text style={styles.primaryBtnText}>নতুন প্রশ্নসেট</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {megaSubmitted && (() => {
+            let right = 0;
+            let wrong = 0;
+            for (const q of megaItems) {
+              const p = megaAns[q.id];
+              if (p === undefined) continue;
+              if (p === q.correctIndex) right++;
+              else wrong++;
+            }
+            const marks = Number((right - wrong * 0.25).toFixed(2));
+            return (
+              <View style={[styles.scoreBanner, { backgroundColor: theme.successBg, marginBottom: 12 }]}>
+                <Award size={20} color={theme.success} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.success, fontWeight: '900', fontSize: 16 }}>
+                    প্রাপ্ত নম্বর: {bnNum(marks, lang)} / {bnNum(megaItems.length, lang)}
+                  </Text>
+                  <Text style={{ color: theme.textSub, fontSize: 12, marginTop: 2 }}>
+                    সঠিক: {bnNum(right, lang)} · ভুল: {bnNum(wrong, lang)} · ফাঁকা: {bnNum(megaItems.length - right - wrong, lang)}
+                  </Text>
+                </View>
+              </View>
+            );
+          })()}
+
+          {megaItems.map((q, idx) => {
+            const picked = megaAns[q.id];
+            const reveal = megaSubmitted || (megaMode === 'practice' && picked !== undefined);
+            const locked = megaSubmitted || (megaMode === 'practice' && picked !== undefined);
+
+            return (
+              <View key={q.id} style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                  <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700' }}>{q.topicTitleBn}</Text>
+                  <View style={{ backgroundColor: theme.primarySoft, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
+                    <Text style={{ color: theme.primary, fontSize: 10.5, fontWeight: '800' }}>📌 {q.sourceLabel}</Text>
+                  </View>
+                </View>
+
+                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 10, lineHeight: 22 }]}>
+                  {bnNum(idx + 1, lang)}. {q.questionBn}
+                </Text>
+
+                {q.options.map((opt, oi) => {
+                  const isPicked = picked === oi;
+                  const isRight = q.correctIndex === oi;
+                  let bg = theme.inputBg;
+                  let bd = theme.border;
+                  if (reveal) {
+                    if (isRight) {
+                      bg = theme.successBg;
+                      bd = theme.success;
+                    } else if (isPicked) {
+                      bg = theme.dangerBg;
+                      bd = theme.danger;
+                    }
+                  } else if (isPicked) {
+                    bg = theme.primarySoft;
+                    bd = theme.primary;
+                  }
+                  return (
+                    <Pressable
+                      key={oi}
+                      disabled={locked}
+                      onPress={() => setMegaAns((p) => ({ ...p, [q.id]: oi }))}
+                      style={[styles.quizOpt, { backgroundColor: bg, borderColor: bd }]}
+                    >
+                      <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: isPicked || (reveal && isRight) ? '800' : '500' }}>
+                        {String.fromCharCode(65 + oi)}. {opt}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+
+                {reveal && (
+                  <View style={{ backgroundColor: theme.cardAlt, borderRadius: 10, padding: 10, marginTop: 6 }}>
+                    <Text style={{ color: theme.textSub, fontSize: 12.5, lineHeight: 19 }}>💡 {q.explanationBn}</Text>
+                  </View>
+                )}
+              </View>
+            );
+          })}
+
+          {megaMode === 'test' && !megaSubmitted && megaItems.length > 0 && (
+            <Pressable
+              onPress={() => setMegaSubmitted(true)}
+              style={[styles.primaryBtn, { backgroundColor: theme.success, marginBottom: 24 }]}
+            >
+              <Text style={styles.primaryBtnText}>মডেল টেস্ট সম্পন্ন করে নম্বর দেখুন</Text>
+            </Pressable>
+          )}
+        </>
+      )}
 
       {/* 1. PRACTICE & MODEL TEST */}
       {subTab === 'practice' && (
