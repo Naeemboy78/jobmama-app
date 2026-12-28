@@ -36,6 +36,7 @@ import {
   Building2,
   CalendarCheck,
   CheckCircle2,
+  ChevronRight,
   ClipboardList,
   ExternalLink,
   Film,
@@ -44,6 +45,7 @@ import {
   GraduationCap,
   Heart,
   Home,
+  Layers,
   Lock,
   LogOut,
   Menu,
@@ -73,7 +75,13 @@ import {
 import { GENERAL_EDUCATION_LEVELS } from '../src/qualificationCatalog';
 import { apiFetch, bnNum, getGreeting, todayDhakaIso } from './src/api';
 import { pdfJsReaderHtml } from './src/mediaHtml';
-import { AuthScreen, ProfileSetupScreen, SplashScreenView, type AuthUser } from './src/AuthScreen';
+import {
+  AuthScreen,
+  ProfileSetupScreen,
+  SplashScreenView,
+  type AlertDeliveryMode,
+  type AuthUser,
+} from './src/AuthScreen';
 import { AcademyScreen } from './src/AcademyScreen';
 import { ReelsScreen } from './src/ReelsScreen';
 import {
@@ -90,6 +98,7 @@ import { applyGlobalFont } from './src/fonts';
 import {
   ActivePop,
   AnimatedBar,
+  BlinkingDot,
   CountUp,
   FloatingOrb,
   GradientBox,
@@ -116,6 +125,8 @@ const THEME_KEY = 'jobmama-theme-dark';
 const LANG_KEY = 'jobmama-lang';
 const CACHE_JOBS_KEY = 'jobmama-cache-jobs-v3';
 const SEEN_NOTIF_KEY = 'jobmama-seen-notifs-v1';
+const ALERT_MODE_KEY = 'jobmama-alert-mode-v1';
+const SEEN_MATCH_KEY = 'jobmama-seen-match-v1';
 
 type TabId = 'হোম' | 'চাকরি' | 'Academy' | 'প্র্যাকটিস' | 'ভাইভা' | 'পত্রিকা';
 type SubRoute =
@@ -147,6 +158,7 @@ type ApiJobRow = {
   source_url: string;
   source_name?: string;
   circular_url?: string | null;
+  parent_circular_url?: string | null;
   application_url?: string | null;
   apply_url?: string | null;
   verification_status?: string | null;
@@ -272,6 +284,11 @@ function JobMamaShell() {
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [selectedJob, setSelectedJob] = useState<ApiJobRow | null>(null);
   const [circularUrl, setCircularUrl] = useState<string | null>(null);
+  const [circularDisplayMode, setCircularDisplayMode] = useState<'post' | 'circular'>('post');
+  const [selectedCircularGroupKey, setSelectedCircularGroupKey] = useState<string | null>(null);
+  const [alertMode, setAlertMode] = useState<AlertDeliveryMode>('both');
+  const [alertModeConfigured, setAlertModeConfigured] = useState(true);
+  const [alertPromptOpen, setAlertPromptOpen] = useState(false);
 
   // Add education sheet
   const [eduModalOpen, setEduModalOpen] = useState(false);
@@ -288,14 +305,21 @@ function JobMamaShell() {
   useEffect(() => {
     void (async () => {
       try {
-        const [savedDark, savedLang, savedToken, cachedJobs] = await Promise.all([
+        const [savedDark, savedLang, savedToken, cachedJobs, savedAlertMode] = await Promise.all([
           AsyncStorage.getItem(THEME_KEY),
           AsyncStorage.getItem(LANG_KEY),
           SecureStore.getItemAsync(TOKEN_KEY),
           AsyncStorage.getItem(CACHE_JOBS_KEY),
+          AsyncStorage.getItem(ALERT_MODE_KEY),
         ]);
         if (savedDark === '1') setDark(true);
         if (savedLang === 'en') setLang('en');
+        if (savedAlertMode === 'both' || savedAlertMode === 'post' || savedAlertMode === 'circular') {
+          setAlertMode(savedAlertMode);
+          setAlertModeConfigured(true);
+        } else {
+          setAlertModeConfigured(false);
+        }
         if (cachedJobs) {
           const parsed = JSON.parse(cachedJobs);
           if (Array.isArray(parsed)) setJobs(parsed);
@@ -336,6 +360,10 @@ function JobMamaShell() {
         setSelectedJob(null);
         return true;
       }
+      if (selectedCircularGroupKey) {
+        setSelectedCircularGroupKey(null);
+        return true;
+      }
       if (subRouteRef.current) {
         setSubRoute(null);
         return true;
@@ -347,7 +375,7 @@ function JobMamaShell() {
       return false;
     });
     return () => sub.remove();
-  }, [circularUrl, drawerOpen, selectedJob, tab]);
+  }, [circularUrl, drawerOpen, selectedCircularGroupKey, selectedJob, tab]);
 
   // Android Notification Permissions & Channel
   useEffect(() => {
@@ -371,10 +399,16 @@ function JobMamaShell() {
     })();
   }, [token]);
 
-  // Notification tap deep-linking
+  // Notification tap deep-linking (supports both post-by-post and consolidated circular alerts)
   useEffect(() => {
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data as { jobUrl?: string } | undefined;
+      const data = response.notification.request.content.data as
+        | { jobUrl?: string; circularKey?: string }
+        | undefined;
+      if (data?.circularKey) {
+        setSelectedCircularGroupKey(data.circularKey);
+        return;
+      }
       if (data?.jobUrl) {
         const hit = jobs.find((j) => j.source_url === data.jobUrl);
         if (hit) {
@@ -521,9 +555,30 @@ function JobMamaShell() {
     setNeedsSetup(false);
   };
 
-  // Exact Website `/me/profile` + `/me/job-matches` sync contract
-  const saveProfile = async (nextProfile: ProfileData, nextName?: string) => {
+  const persistAlertMode = useCallback(async (mode: AlertDeliveryMode) => {
+    setAlertMode(mode);
+    setAlertModeConfigured(true);
+    setAlertPromptOpen(false);
+    await AsyncStorage.setItem(ALERT_MODE_KEY, mode).catch(() => {});
+  }, []);
+
+  // Show one-time startup Notification Mode prompt for existing logged-in users who haven't chosen yet
+  useEffect(() => {
+    if (!booting && token && user && !needsSetup && !alertModeConfigured && !jobsLoading) {
+      setAlertPromptOpen(true);
+    }
+  }, [alertModeConfigured, booting, jobsLoading, needsSetup, token, user]);
+
+  // Fast non-blocking `/me/profile` save + background `/me/job-matches` sync
+  const saveProfile = async (
+    nextProfile: ProfileData,
+    nextName?: string,
+    nextAlertMode?: AlertDeliveryMode
+  ) => {
     if (!token) return;
+    if (nextAlertMode) {
+      await persistAlertMode(nextAlertMode);
+    }
     setProfile(nextProfile);
     const fullName = (nextName ?? user?.name ?? '').trim();
     if (fullName && user) setUser({ ...user, name: fullName });
@@ -531,18 +586,54 @@ function JobMamaShell() {
       method: 'PUT',
       body: JSON.stringify({ ...nextProfile, fullName: fullName || 'JobMama User' }),
     });
-    if (jobs.length) {
-      await apiFetch('/me/job-matches', token, {
-        method: 'PUT',
-        body: JSON.stringify({
-          items: jobs.slice(0, 2000).map((j) => ({ job_url: j.source_url })),
-        }),
-      }).catch(() => {});
-      // Refresh notifications after matching
-      const notifRes = await apiFetch<{ notifications?: NotificationItem[] }>('/me/notifications', token).catch(() => null);
-      if (notifRes?.notifications) setNotifications(notifRes.notifications);
-    }
+    // Exit setup screen immediately so user never hangs on 1,251 job-match computation
     setNeedsSetup(false);
+
+    // Sync profile-matched jobs to backend asynchronously in background
+    const activeToken = token;
+    const jobSnapshot = jobs.slice(0, 1500);
+    if (jobSnapshot.length > 0) {
+      void (async () => {
+        try {
+          const matchPayload = jobSnapshot.map((j) => {
+            const m = classifyJob(
+              {
+                title: j.title,
+                org: j.organization || j.org || '',
+                kind: j.kind || 'সরকারি',
+                location: j.location || j.district || 'বাংলাদেশ',
+                salary: j.salary_text || j.salary || '',
+                grade: j.job_grade ?? null,
+                minAge: j.minimum_age ?? null,
+                maxAge: j.maximum_age ?? null,
+                requirements: j.requirements_json || null,
+                employmentType: j.employment_type || undefined,
+              } as never,
+              nextProfile
+            );
+            return {
+              job_url: j.source_url,
+              status: m.status,
+              match_percentage: m.status === 'eligible' ? 94 : m.status === 'potential' ? 72 : 25,
+              reasons: m.reasons || [],
+              in_feed: m.status === 'eligible' || m.status === 'potential',
+            };
+          });
+          await apiFetch('/me/job-matches', activeToken, {
+            method: 'PUT',
+            body: JSON.stringify({ items: matchPayload }),
+          });
+          const notifRes = await apiFetch<{ notifications?: NotificationItem[]; items?: NotificationItem[] }>(
+            '/me/notifications',
+            activeToken
+          ).catch(() => null);
+          const list = notifRes?.notifications || notifRes?.items;
+          if (Array.isArray(list)) setNotifications(list);
+        } catch {
+          /* background sync best-effort */
+        }
+      })();
+    }
   };
 
   // Exact Website `/me/data` (`{ data: privateData }`) sync contract
@@ -663,6 +754,150 @@ function JobMamaShell() {
     });
   }, [evaluatedJobs, jobViewMode, catFilter, searchQuery, districtFilter, privateData]);
 
+  // Consolidated Full Circular Grouping (e.g. "প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ")
+  const buildCircularGroups = useCallback(
+    (list: typeof evaluatedJobs) => {
+      const map = new Map<
+        string,
+        {
+          key: string;
+          orgName: string;
+          headline: string;
+          cat: string;
+          circularUrl: string;
+          deadline: string | null;
+          minDays: number | null;
+          publishedAt: string | null;
+          eligibleCount: number;
+          potentialCount: number;
+          totalVacancies: number;
+          isVerified: boolean;
+          items: typeof evaluatedJobs;
+        }
+      >();
+
+      for (const entry of list) {
+        const { job, cat, days, match } = entry;
+        const orgName = (job.organization || job.org || tr(lang, 'সরকারি ও বেসরকারি সংস্থা', 'Organization')).trim();
+        const rawKey =
+          (job.parent_circular_url && job.parent_circular_url.trim()) ||
+          (job.circular_url && job.circular_url.trim()) ||
+          `${orgName.toLowerCase()}|${(job.deadline || job.published_at || '').slice(0, 10)}`;
+        const key = rawKey || job.source_url;
+
+        let grp = map.get(key);
+        if (!grp) {
+          const bnHeadline = orgName.endsWith('র') || orgName.endsWith('ত') || orgName.endsWith('দ') || orgName.endsWith('ন') || orgName.endsWith('ল') || orgName.endsWith('গ') || orgName.endsWith('ক') || orgName.endsWith('প') || orgName.endsWith('ম') || orgName.endsWith('ব')
+            ? `${orgName}ে নিয়োগ বিজ্ঞপ্তি প্রকাশ`
+            : `${orgName}-এ নিয়োগ বিজ্ঞপ্তি প্রকাশ`;
+          grp = {
+            key,
+            orgName,
+            headline: lang === 'en' ? `${orgName} — Official Recruitment Circular` : bnHeadline,
+            cat,
+            circularUrl: job.parent_circular_url || job.circular_url || job.source_url,
+            deadline: job.deadline || null,
+            minDays: days,
+            publishedAt: job.published_at || null,
+            eligibleCount: 0,
+            potentialCount: 0,
+            totalVacancies: 0,
+            isVerified: false,
+            items: [],
+          };
+          map.set(key, grp);
+        }
+        grp.items.push(entry);
+        if (match.status === 'eligible') grp.eligibleCount += 1;
+        if (match.status === 'potential') grp.potentialCount += 1;
+        const vacNum = Number(String(job.vacancies || '').replace(/[^\d]/g, ''));
+        if (Number.isFinite(vacNum) && vacNum > 0) grp.totalVacancies += vacNum;
+        if (job.verification_status === 'VERIFIED' || job.verified) grp.isVerified = true;
+        if (days !== null && (grp.minDays === null || days < grp.minDays)) {
+          grp.minDays = days;
+          grp.deadline = job.deadline || grp.deadline;
+        }
+      }
+      return Array.from(map.values());
+    },
+    [lang]
+  );
+
+  const allCircularGroups = useMemo(() => buildCircularGroups(evaluatedJobs), [buildCircularGroups, evaluatedJobs]);
+  const filteredCircularGroups = useMemo(() => buildCircularGroups(filteredJobs), [buildCircularGroups, filteredJobs]);
+  const homeMatchCircularGroups = useMemo(
+    () => buildCircularGroups(matchedJobs.length > 0 ? matchedJobs : evaluatedJobs),
+    [buildCircularGroups, evaluatedJobs, matchedJobs]
+  );
+  const homeDeadlineCircularGroups = useMemo(
+    () => buildCircularGroups(dueSoonJobs),
+    [buildCircularGroups, dueSoonJobs]
+  );
+  const selectedCircularGroup = useMemo(
+    () => (selectedCircularGroupKey ? allCircularGroups.find((g) => g.key === selectedCircularGroupKey) || null : null),
+    [allCircularGroups, selectedCircularGroupKey]
+  );
+
+  // Local personalized profile-match notifications respecting user's chosen AlertDeliveryMode ('both' | 'post' | 'circular')
+  useEffect(() => {
+    if (!token || needsSetup || (!profile.education?.length && !profile.district)) return;
+    const activeEligible = evaluatedJobs.filter(
+      (x) => x.match.status === 'eligible' && (x.days === null || x.days >= 0)
+    );
+    if (activeEligible.length === 0) return;
+
+    void (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(SEEN_MATCH_KEY);
+        const seen = new Set<string>(raw ? JSON.parse(raw) : []);
+        const isFirstSeed = seen.size === 0;
+
+        const freshPosts = activeEligible.filter((x) => !seen.has(`post:${x.job.source_url}`));
+        const eligibleGroups = allCircularGroups.filter(
+          (g) => g.eligibleCount > 0 && !seen.has(`circ:${g.key}`)
+        );
+
+        if (freshPosts.length === 0 && eligibleGroups.length === 0) return;
+
+        // Fire at most 1 circular + 1 post notification on initial seed so user isn't spammed, or up to 2 on live updates
+        const maxAlerts = isFirstSeed ? 1 : 2;
+
+        if (alertMode === 'circular' || alertMode === 'both') {
+          for (const grp of eligibleGroups.slice(0, maxAlerts)) {
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `📢 ${grp.headline}`,
+                body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের বিজ্ঞপ্তির মধ্যে ${bnNum(grp.eligibleCount, 'bn')}টি পদে আপনার যোগ্যতা মিলেছে! সম্পূর্ণ সার্কুলার দেখুন।`,
+                data: { circularKey: grp.key },
+              },
+              trigger: null,
+            }).catch(() => {});
+          }
+        }
+
+        if (alertMode === 'post' || alertMode === 'both') {
+          for (const item of freshPosts.slice(0, maxAlerts)) {
+            const org = item.job.organization || item.job.org || 'নিয়োগ বিজ্ঞপ্তি';
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: `✅ যোগ্যতার চাকরি: ${item.job.title}`,
+                body: `${org} — আপনার শিক্ষাগত যোগ্যতা ও প্রোফাইলের সাথে পদটি মিলেছে।`,
+                data: { jobUrl: item.job.source_url },
+              },
+              trigger: null,
+            }).catch(() => {});
+          }
+        }
+
+        activeEligible.forEach((x) => seen.add(`post:${x.job.source_url}`));
+        allCircularGroups.filter((g) => g.eligibleCount > 0).forEach((g) => seen.add(`circ:${g.key}`));
+        await AsyncStorage.setItem(SEEN_MATCH_KEY, JSON.stringify([...seen].slice(-1200)));
+      } catch {
+        /* ignore notification storage error */
+      }
+    })();
+  }, [alertMode, allCircularGroups, evaluatedJobs, needsSetup, profile.district, profile.education, token]);
+
   const unreadCount = useMemo(() => notifications.filter((n) => !n.read_at).length, [notifications]);
 
   const profileCompletion = useMemo(() => {
@@ -712,7 +947,8 @@ function JobMamaShell() {
           lang={lang}
           initialName={user.name || ''}
           initialProfile={profile}
-          onSave={(p, nextName) => saveProfile(p, nextName)}
+          initialAlertMode={alertMode}
+          onSave={(p, nextName, chosenMode) => saveProfile(p, nextName, chosenMode)}
           onSkip={() => setNeedsSetup(false)}
         />
       </>
@@ -802,20 +1038,134 @@ function JobMamaShell() {
             📍 {job.location || 'বাংলাদেশ'} {job.vacancies ? `· পদ ${job.vacancies}` : ''}
           </Text>
           {days !== null && days >= 0 ? (
-            <Text
+            <View
               style={{
-                color: days <= 5 ? theme.danger : theme.primary,
-                fontSize: 12,
-                fontWeight: '800',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                backgroundColor: days <= 7 ? theme.dangerBg : theme.primarySoft,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 12,
               }}
             >
-              ⏳ {bnNum(days, lang)} {tr(lang, 'দিন বাকি', 'd left')}
-            </Text>
+              <BlinkingDot
+                size={7}
+                color={days <= 7 ? '#EF4444' : '#F43F5E'}
+                haloColor={days <= 7 ? 'rgba(239, 68, 68, 0.36)' : 'rgba(244, 63, 94, 0.28)'}
+              />
+              <Text
+                style={{
+                  color: days <= 7 ? theme.danger : theme.primary,
+                  fontSize: 11.5,
+                  fontWeight: '900',
+                }}
+              >
+                {bnNum(days, lang)} {tr(lang, 'দিন বাকি', 'd left')}
+              </Text>
+            </View>
           ) : job.deadline ? (
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>{job.deadline}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <BlinkingDot size={6} color="#EF4444" />
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>{job.deadline}</Text>
+            </View>
           ) : null}
         </View>
       </Pressable>
+    );
+  };
+
+  const renderCircularGroupCard = (
+    grp: (typeof allCircularGroups)[number],
+    index: number
+  ) => {
+    const days = grp.minDays;
+    return (
+      <Reveal key={grp.key} index={index} distance={18} duration={500}>
+        <PressScale
+          onPress={() => setSelectedCircularGroupKey(grp.key)}
+          style={[
+            styles.jobCard,
+            {
+              backgroundColor: theme.card,
+              borderColor: grp.eligibleCount > 0 ? theme.primary : theme.border,
+              borderWidth: grp.eligibleCount > 0 ? 1.4 : 1,
+            },
+          ]}
+        >
+          <View style={styles.jobCardHead}>
+            <GradientBox
+              colors={['#1E1B4B', '#4338CA']}
+              style={[styles.orgIconBox, { borderRadius: 13 }]}
+            >
+              <Layers size={19} color="#FFFFFF" />
+            </GradientBox>
+
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 5 }}>
+                <View style={[styles.pillMini, { backgroundColor: theme.primarySoft }]}>
+                  <Text style={{ color: theme.primary, fontSize: 10.5, fontWeight: '800' }}>
+                    {tr(lang, 'সামগ্রিক বিজ্ঞপ্তি', 'Full Circular')} · {catLabel(grp.cat)}
+                  </Text>
+                </View>
+                <View style={[styles.pillMini, { backgroundColor: theme.violetBg }]}>
+                  <Text style={{ color: theme.violet, fontSize: 10.5, fontWeight: '900' }}>
+                    {bnNum(grp.items.length, lang)} {tr(lang, 'টি ক্যাটাগরির পদ', 'Post Types')}
+                  </Text>
+                </View>
+                {grp.eligibleCount > 0 && (
+                  <View style={[styles.pillMini, { backgroundColor: theme.successBg }]}>
+                    <Text style={{ color: theme.success, fontSize: 10.5, fontWeight: '900' }}>
+                      ✓ {bnNum(grp.eligibleCount, lang)} {tr(lang, 'পদে যোগ্য', 'Matched')}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <Text style={[styles.jobTitle, { color: theme.text }]} numberOfLines={2}>
+                {grp.headline}
+              </Text>
+              <Text style={[styles.jobOrg, { color: theme.textMuted }]} numberOfLines={2}>
+                {grp.items
+                  .slice(0, 3)
+                  .map((x) => x.job.title)
+                  .join(' • ')}
+                {grp.items.length > 3 ? ` +${bnNum(grp.items.length - 3, lang)}` : ''}
+              </Text>
+            </View>
+            <ChevronRight size={19} color={theme.primary} style={{ marginTop: 6 }} />
+          </View>
+
+          <View style={[styles.jobMetaFooter, { borderTopColor: theme.border }]}>
+            <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800', flex: 1 }} numberOfLines={1}>
+              📄 {tr(lang, 'ভেতরে সম্পূর্ণ সার্কুলার ও সব পদ দেখুন', 'Tap to view full circular & all posts')}
+            </Text>
+            {days !== null && days >= 0 ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  backgroundColor: theme.dangerBg,
+                  paddingHorizontal: 9,
+                  paddingVertical: 4,
+                  borderRadius: 12,
+                }}
+              >
+                <BlinkingDot size={7} color="#EF4444" haloColor="rgba(239, 68, 68, 0.36)" />
+                <Text style={{ color: theme.danger, fontSize: 11.5, fontWeight: '900' }}>
+                  {bnNum(days, lang)} {tr(lang, 'দিন বাকি', 'd left')}
+                </Text>
+              </View>
+            ) : grp.deadline ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <BlinkingDot size={6} color="#EF4444" />
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>{grp.deadline}</Text>
+              </View>
+            ) : null}
+          </View>
+        </PressScale>
+      </Reveal>
     );
   };
 
@@ -945,6 +1295,77 @@ function JobMamaShell() {
                   {tr(lang, 'সব পঠিত করুন', 'Mark all read')}
                 </Text>
               </Pressable>
+            </View>
+
+            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardSubHead, { color: theme.text }]}>
+                {tr(lang, 'সার্কুলার নোটিফিকেশন মোড (কীভাবে অ্যালার্ট চান?)', 'Circular Notification Mode')}
+              </Text>
+              {(
+                [
+                  {
+                    id: 'both' as const,
+                    bn: 'দুই ভাবেই (সামগ্রিক বিজ্ঞপ্তি + পদ অনুযায়ী) ⭐',
+                    subBn: 'প্রতিষ্ঠানের সম্পূর্ণ সার্কুলার এবং আপনার যোগ্যতার আলাদা পদ—দুই ভাবেই অ্যালার্ট যাবে',
+                    en: 'Both (Full Circular + Post-by-Post) ⭐',
+                  },
+                  {
+                    id: 'post' as const,
+                    bn: 'শুধু পদ অনুযায়ী আলাদা নোটিফিকেশন',
+                    subBn: 'আপনার শিক্ষাগত যোগ্যতার সাথে যে নির্দিষ্ট পদ মিলবে তার আলাদা নোটিফিকেশন',
+                    en: 'Post-by-Post Only',
+                  },
+                  {
+                    id: 'circular' as const,
+                    bn: 'শুধু সামগ্রিক নিয়োগ বিজ্ঞপ্তি',
+                    subBn: 'যেমন: “প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ” — ভেতরে সব পদ একসাথে',
+                    en: 'Consolidated Circular Only',
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = alertMode === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => void persistAlertMode(opt.id)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: 12,
+                      borderRadius: 14,
+                      borderWidth: 1.5,
+                      borderColor: active ? theme.primary : theme.border,
+                      backgroundColor: active ? theme.primarySoft : theme.inputBg,
+                      marginBottom: 8,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: 9,
+                        borderWidth: 2,
+                        borderColor: active ? theme.primary : theme.textMuted,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {active && (
+                        <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: theme.primary }} />
+                      )}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: active ? theme.primary : theme.text, fontWeight: '800', fontSize: 13 }}>
+                        {lang === 'en' ? opt.en : opt.bn}
+                      </Text>
+                      {lang !== 'en' && (
+                        <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 2 }}>{opt.subBn}</Text>
+                      )}
+                    </View>
+                  </Pressable>
+                );
+              })}
             </View>
 
             <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -1186,7 +1607,7 @@ function JobMamaShell() {
                         borderRadius: 20,
                       }}
                     >
-                      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#34D399' }} />
+                      <BlinkingDot size={7} color="#34D399" haloColor="rgba(52, 211, 153, 0.35)" />
                       <Text style={{ color: '#A5F3FC', fontSize: 11, fontWeight: '800' }}>
                         {tr(lang, 'অটো জব স্ক্র্যাপিং লাইভ', 'Auto Job Scraping Live')}
                       </Text>
@@ -1386,16 +1807,80 @@ function JobMamaShell() {
                 </Pressable>
                 <Pressable
                   onPress={() => setHomeFeedTab('deadlines')}
-                  style={[styles.segmentBtn, homeFeedTab === 'deadlines' && { backgroundColor: theme.card }]}
+                  style={[
+                    styles.segmentBtn,
+                    { flexDirection: 'row', justifyContent: 'center', gap: 6 },
+                    homeFeedTab === 'deadlines' && { backgroundColor: theme.card },
+                  ]}
                 >
+                  <BlinkingDot size={7} color="#EF4444" haloColor="rgba(239, 68, 68, 0.38)" />
                   <Text
                     style={{
-                      color: homeFeedTab === 'deadlines' ? theme.primary : theme.textMuted,
+                      color: homeFeedTab === 'deadlines' ? theme.danger : theme.textMuted,
                       fontWeight: '800',
                       fontSize: 13,
                     }}
                   >
                     {tr(lang, `আসন্ন ডেডলাইন (${bnNum(dueIn7dCount, lang)})`, `Deadlines (${dueIn7dCount})`)}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {/* Dual Publishing Switcher: Post-by-Post vs Consolidated Full Circular */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: theme.card,
+                  borderColor: theme.border,
+                  borderWidth: 1,
+                  borderRadius: 15,
+                  padding: 4,
+                  marginBottom: 12,
+                }}
+              >
+                <Pressable
+                  onPress={() => setCircularDisplayMode('post')}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 8,
+                    borderRadius: 11,
+                    alignItems: 'center',
+                    backgroundColor: circularDisplayMode === 'post' ? theme.primary : 'transparent',
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: circularDisplayMode === 'post' ? '#FFFFFF' : theme.textSub,
+                      fontWeight: '800',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {tr(lang, 'পদ অনুযায়ী আলাদা', 'Post-by-Post')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setCircularDisplayMode('circular')}
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    justifyContent: 'center',
+                    gap: 5,
+                    paddingVertical: 8,
+                    borderRadius: 11,
+                    alignItems: 'center',
+                    backgroundColor: circularDisplayMode === 'circular' ? theme.primary : 'transparent',
+                  }}
+                >
+                  <Layers size={13} color={circularDisplayMode === 'circular' ? '#FFFFFF' : theme.primary} />
+                  <Text
+                    style={{
+                      color: circularDisplayMode === 'circular' ? '#FFFFFF' : theme.textSub,
+                      fontWeight: '800',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {tr(lang, `সামগ্রিক বিজ্ঞপ্তি (${bnNum(allCircularGroups.length, lang)})`, `Full Circulars (${allCircularGroups.length})`)}
                   </Text>
                 </Pressable>
               </View>
@@ -1434,6 +1919,10 @@ function JobMamaShell() {
                   <Skeleton color={theme.chipBg} />
                   <Skeleton color={theme.chipBg} />
                 </>
+              ) : circularDisplayMode === 'circular' ? (
+                (homeFeedTab === 'matches' ? homeMatchCircularGroups : homeDeadlineCircularGroups)
+                  .slice(0, 12)
+                  .map((g, idx) => renderCircularGroupCard(g, idx))
               ) : homeFeedTab === 'matches' ? (
                 (matchedJobs.length > 0 ? matchedJobs : evaluatedJobs).slice(0, 12).map(renderAnimated)
               ) : (
@@ -1537,8 +2026,111 @@ function JobMamaShell() {
                   );
                 })}
               </ScrollView>
+
+              {/* Dual Publishing Switcher inside Jobs Tab */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  backgroundColor: theme.chipBg,
+                  borderRadius: 12,
+                  padding: 3,
+                  marginTop: 9,
+                }}
+              >
+                <Pressable
+                  onPress={() => setCircularDisplayMode('post')}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 7,
+                    borderRadius: 9,
+                    alignItems: 'center',
+                    backgroundColor: circularDisplayMode === 'post' ? theme.card : 'transparent',
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: circularDisplayMode === 'post' ? theme.primary : theme.textMuted,
+                      fontWeight: '800',
+                      fontSize: 12,
+                    }}
+                  >
+                    {tr(lang, `পদ অনুযায়ী (${bnNum(filteredJobs.length, lang)})`, `By Post (${filteredJobs.length})`)}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setCircularDisplayMode('circular')}
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    justifyContent: 'center',
+                    gap: 5,
+                    paddingVertical: 7,
+                    borderRadius: 9,
+                    alignItems: 'center',
+                    backgroundColor: circularDisplayMode === 'circular' ? theme.card : 'transparent',
+                  }}
+                >
+                  <Layers size={13} color={circularDisplayMode === 'circular' ? theme.primary : theme.textMuted} />
+                  <Text
+                    style={{
+                      color: circularDisplayMode === 'circular' ? theme.primary : theme.textMuted,
+                      fontWeight: '800',
+                      fontSize: 12,
+                    }}
+                  >
+                    {tr(
+                      lang,
+                      `সামগ্রিক বিজ্ঞপ্তি (${bnNum(filteredCircularGroups.length, lang)})`,
+                      `Full Circulars (${filteredCircularGroups.length})`
+                    )}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
+            {circularDisplayMode === 'circular' ? (
+              <FlatList
+                data={filteredCircularGroups.slice(0, 150)}
+                keyExtractor={(g) => g.key}
+                renderItem={({ item, index }) => renderCircularGroupCard(item, index % 4)}
+                contentContainerStyle={styles.scrollContent}
+                initialNumToRender={7}
+                maxToRenderPerBatch={8}
+                windowSize={7}
+                removeClippedSubviews
+                showsVerticalScrollIndicator={false}
+                refreshControl={
+                  <RefreshControl
+                    refreshing={refreshing}
+                    onRefresh={() => {
+                      setRefreshing(true);
+                      void loadAllData(token);
+                    }}
+                  />
+                }
+                ListHeaderComponent={
+                  <View>
+                    <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700', marginBottom: 10 }}>
+                      {bnNum(filteredCircularGroups.length, lang)}{' '}
+                      {tr(lang, 'টি প্রতিষ্ঠানের সামগ্রিক নিয়োগ বিজ্ঞপ্তি পাওয়া গেছে', 'consolidated circulars found')}
+                    </Text>
+                    {filteredCircularGroups.length === 0 && (
+                      <View
+                        style={[
+                          styles.surfaceCard,
+                          { backgroundColor: theme.card, borderColor: theme.border, alignItems: 'center', paddingVertical: 32 },
+                        ]}
+                      >
+                        <Layers size={26} color={theme.textMuted} />
+                        <Text style={{ color: theme.textMuted, marginTop: 8, fontWeight: '600' }}>
+                          {tr(lang, 'এই ফিল্টারে কোনো সামগ্রিক বিজ্ঞপ্তি পাওয়া যায়নি।', 'No circulars match filters.')}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                }
+              />
+            ) : (
             <FlatList
               data={filteredJobs.slice(0, 200)}
               keyExtractor={(it) => it.job.source_url}
@@ -1561,7 +2153,7 @@ function JobMamaShell() {
               ListHeaderComponent={
               <View>
               <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700', marginBottom: 10 }}>
-                {bnNum(filteredJobs.length, lang)} {tr(lang, 'টি সার্কুলার পাওয়া গেছে', 'circulars found')}
+                {bnNum(filteredJobs.length, lang)} {tr(lang, 'টি আলাদা পদের সার্কুলার পাওয়া গেছে', 'post circulars found')}
               </Text>
               {filteredJobs.length === 0 ? (
                 <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border, alignItems: 'center', paddingVertical: 32 }]}>
@@ -1576,6 +2168,7 @@ function JobMamaShell() {
               </View>
               }
             />
+            )}
           </View>
         )}
 
@@ -1589,6 +2182,7 @@ function JobMamaShell() {
               setPracticePreset({ examId: exId, nodeId: ndId, title });
               setTab('প্র্যাকটিস');
             }}
+            onAskMentor={() => setSubRoute('মেন্টর')}
           />
         )}
 
@@ -1665,67 +2259,385 @@ function JobMamaShell() {
         })}
       </View>
 
-      {/* Full Website-Parity Slide-Out Drawer Menu */}
+      {/* Sleek Trimmed Bento Side Drawer (Only non-bottom-bar tools, visually polished) */}
       <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
         <View style={styles.drawerOverlay}>
-          <View style={[styles.drawerSheet, { backgroundColor: theme.card, paddingTop: topPad + 6, paddingBottom: botPad + 10 }]}>
-            <View style={[styles.drawerHead, { borderBottomColor: theme.border }]}>
-              <Image source={require('./assets/jobmama-icon.png')} style={styles.headerLogo} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: theme.text, fontSize: 17, fontWeight: '900' }}>JobMama</Text>
-                <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                  {tr(lang, 'আপনার ক্যারিয়ার সঙ্গী', 'Your Career Companion')}
-                </Text>
+          <View style={[styles.drawerSheet, { backgroundColor: theme.bg, paddingTop: topPad + 6, paddingBottom: botPad + 12 }]}>
+            <GradientBox
+              colors={['#0F172A', '#1E1B4B', '#3730A3']}
+              style={{ borderRadius: 20, padding: 15, marginBottom: 14 }}
+            >
+              <FloatingOrb size={120} color="#6366F1" top={-40} right={-30} opacity={0.32} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Pressable
+                  onPress={() => openPage(undefined, 'প্রোফাইল')}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 }}
+                >
+                  <View
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
+                      backgroundColor: 'rgba(255,255,255,0.18)',
+                      borderWidth: 1.5,
+                      borderColor: '#818CF8',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: '900' }}>
+                      {(user.name || 'J').trim()[0]?.toUpperCase()}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: '#FFFFFF', fontSize: 15.5, fontWeight: '900' }} numberOfLines={1}>
+                      {user.name || 'JobMama User'}
+                    </Text>
+                    <Text style={{ color: '#C7D2FE', fontSize: 11.5, marginTop: 2 }} numberOfLines={1}>
+                      {tr(lang, `প্রোফাইল ${bnNum(profileCompletion, lang)}% সম্পূর্ণ · এডিট করুন`, `Profile ${profileCompletion}% · Edit`)}
+                    </Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  onPress={() => setDrawerOpen(false)}
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 16,
+                    backgroundColor: 'rgba(255,255,255,0.14)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <X size={16} color="#FFFFFF" />
+                </Pressable>
               </View>
-              <Pressable onPress={() => setDrawerOpen(false)} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
-                <X size={18} color={theme.text} />
-              </Pressable>
-            </View>
+            </GradientBox>
 
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 10 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6, marginBottom: 8, paddingHorizontal: 4 }}>
+              {tr(lang, 'স্মার্ট ক্যারিয়ার টুলস', 'SMART CAREER TOOLS')}
+            </Text>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 12 }}>
               {[
-                { Icon: Home, bn: 'হোম ড্যাশবোর্ড', en: 'Home Overview', act: () => openPage('হোম') },
-                { Icon: Search, bn: 'সব চাকরি খুঁজুন', en: 'Find All Jobs', act: () => openPage('চাকরি', null, 'all') },
-                { Icon: Target, bn: 'আমার যোগ্যতার চাকরি', en: 'My Job Matches', act: () => openPage('চাকরি', null, 'eligible') },
-                { Icon: Bookmark, bn: 'সংরক্ষিত চাকরি', en: 'Saved Jobs', act: () => openPage('চাকরি', null, 'saved') },
-                { Icon: BriefcaseBusiness, bn: 'আবেদন ট্র্যাকার', en: 'Application Tracker', act: () => openPage('চাকরি', null, 'applications') },
-                { Icon: GraduationCap, bn: 'JobMama Academy (ফ্রি)', en: 'JobMama Academy', act: () => openPage('Academy') },
-                { Icon: Trophy, bn: 'প্র্যাকটিস, কুইজ ও লিডারবোর্ড', en: 'Practice & Quiz', act: () => openPage('প্র্যাকটিস') },
-                { Icon: Mic, bn: 'AI ভয়েস মক ভাইভা', en: 'AI Voice Viva', act: () => openPage('ভাইভা') },
-                { Icon: Film, bn: 'স্টাডি রিলস (৫০/দিন)', en: 'Study Reels', act: () => openPage(undefined, 'রিলস') },
-                { Icon: Sparkles, bn: 'AI ক্যারিয়ার মেন্টর', en: 'AI Career Mentor', act: () => openPage(undefined, 'মেন্টর') },
-                { Icon: Newspaper, bn: 'আজকের পত্রিকা লাইব্রেরি', en: 'Newspaper Library', act: () => openPage('পত্রিকা') },
-                { Icon: CalendarCheck, bn: 'পরীক্ষা ক্যালেন্ডার', en: 'Exam Calendar', act: () => openPage(undefined, 'ক্যালেন্ডার') },
-                { Icon: Bell, bn: 'নোটিফিকেশন ও অ্যালার্ট', en: 'Notifications & Alerts', act: () => openPage(undefined, 'নোটিফিকেশন') },
-                { Icon: UserRound, bn: 'প্রোফাইল ও যোগ্যতা', en: 'Profile & Education', act: () => openPage(undefined, 'প্রোফাইল') },
-                { Icon: Lock, bn: 'পাসওয়ার্ড ভল্ট', en: 'Password Vault', act: () => openPage(undefined, 'ভল্ট') },
+                {
+                  Icon: Film,
+                  fg: '#059669',
+                  bg: theme.successBg,
+                  bn: 'স্টাডি রিলস',
+                  subBn: 'দৈনিক ৫০টি শিক্ষামূলক ও মোটিভেশনাল শর্টস',
+                  en: 'Study Reels (50/day)',
+                  act: () => openPage(undefined, 'রিলস'),
+                },
+                {
+                  Icon: Sparkles,
+                  fg: '#4F46E5',
+                  bg: theme.primarySoft,
+                  bn: 'AI ক্যারিয়ার মেন্টর',
+                  subBn: 'যেকোনো প্রশ্ন ও ক্যারিয়ার গাইডলাইন চ্যাট',
+                  en: 'AI Career Mentor',
+                  act: () => openPage(undefined, 'মেন্টর'),
+                },
+                {
+                  Icon: Bookmark,
+                  fg: '#7C3AED',
+                  bg: theme.violetBg,
+                  bn: 'সংরক্ষিত ও আবেদন ট্র্যাকার',
+                  subBn: `${bnNum(privateData.savedJobUrls.length, lang)}টি সংরক্ষিত · ${bnNum(privateData.applications.length, lang)}টি আবেদন`,
+                  en: 'Saved & Application Tracker',
+                  act: () => openPage('চাকরি', null, 'saved'),
+                },
+                {
+                  Icon: CalendarCheck,
+                  fg: '#D97706',
+                  bg: theme.warningBg,
+                  bn: 'পরীক্ষা ক্যালেন্ডার',
+                  subBn: 'আসন্ন সরকারি ও ব্যাংক পরীক্ষার সময়সূচি',
+                  en: 'Exam Calendar',
+                  act: () => openPage(undefined, 'ক্যালেন্ডার'),
+                },
+                {
+                  Icon: Bell,
+                  fg: '#E11D48',
+                  bg: theme.dangerBg,
+                  bn: 'নোটিফিকেশন ও অ্যালার্ট মোড',
+                  subBn:
+                    alertMode === 'both'
+                      ? 'দুই ভাবেই অ্যালার্ট চালু আছে ⭐'
+                      : alertMode === 'circular'
+                        ? 'সামগ্রিক বিজ্ঞপ্তি অ্যালার্ট চালু'
+                        : 'পদ অনুযায়ী অ্যালার্ট চালু',
+                  en: 'Notifications & Alert Mode',
+                  act: () => openPage(undefined, 'নোটিফিকেশন'),
+                },
+                {
+                  Icon: Lock,
+                  fg: '#0284C7',
+                  bg: theme.skyBg,
+                  bn: 'পাসওয়ার্ড ভল্ট',
+                  subBn: 'টেলিটক ও চাকরির ইউজার আইডি সংরক্ষণ',
+                  en: 'Encrypted Password Vault',
+                  act: () => openPage(undefined, 'ভল্ট'),
+                },
                 ...(user.is_admin
-                  ? [{ Icon: Activity, bn: 'অ্যাডমিন ও সোর্স মনিটর', en: 'Admin & Source Monitor', act: () => openPage(undefined, 'অ্যাডমিন') }]
+                  ? [
+                      {
+                        Icon: Activity,
+                        fg: theme.primary,
+                        bg: theme.primarySoft,
+                        bn: 'অ্যাডমিন ও সোর্স মনিটর',
+                        subBn: 'স্ক্র্যাপার ও একাডেমি কভারেজ স্ট্যাটাস',
+                        en: 'Admin & Source Monitor',
+                        act: () => openPage(undefined, 'অ্যাডমিন'),
+                      },
+                    ]
                   : []),
               ].map((m, idx) => {
                 const MIcon = m.Icon;
                 return (
-                  <Pressable key={idx} onPress={m.act} style={styles.drawerItem}>
-                    <MIcon size={18} color={theme.primary} />
-                    <Text style={{ color: theme.text, fontSize: 14, fontWeight: '700', flex: 1 }}>
-                      {lang === 'en' ? m.en : m.bn}
-                    </Text>
-                  </Pressable>
+                  <Reveal key={idx} index={idx} distance={14} duration={360}>
+                    <PressScale
+                      onPress={m.act}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 11,
+                        padding: 11,
+                        borderRadius: 16,
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        backgroundColor: theme.card,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 12,
+                          backgroundColor: m.bg,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <MIcon size={18} color={m.fg} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '800' }}>
+                          {lang === 'en' ? m.en : m.bn}
+                        </Text>
+                        {lang !== 'en' && (
+                          <Text style={{ color: theme.textMuted, fontSize: 11, marginTop: 1 }} numberOfLines={1}>
+                            {m.subBn}
+                          </Text>
+                        )}
+                      </View>
+                      <ChevronRight size={16} color={theme.textMuted} />
+                    </PressScale>
+                  </Reveal>
                 );
               })}
-
-              <Pressable
-                onPress={() => void handleLogout()}
-                style={[styles.drawerItem, { marginTop: 8, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 14 }]}
-              >
-                <LogOut size={18} color={theme.danger} />
-                <Text style={{ color: theme.danger, fontSize: 14, fontWeight: '800' }}>
-                  {tr(lang, 'লগআউট করুন', 'Sign Out')}
-                </Text>
-              </Pressable>
             </ScrollView>
+
+            <PressScale
+              onPress={() => void handleLogout()}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                paddingVertical: 11,
+                borderRadius: 14,
+                backgroundColor: theme.dangerBg,
+                borderWidth: 1,
+                borderColor: theme.danger,
+                marginTop: 4,
+              }}
+            >
+              <LogOut size={16} color={theme.danger} />
+              <Text style={{ color: theme.danger, fontSize: 13.5, fontWeight: '800' }}>
+                {tr(lang, 'লগআউট করুন', 'Sign Out')}
+              </Text>
+            </PressScale>
           </View>
           <Pressable style={{ flex: 1 }} onPress={() => setDrawerOpen(false)} />
+        </View>
+      </Modal>
+
+      {/* Consolidated Full Circular Master Modal (shows complete circular PDF + every post inside it) */}
+      <Modal
+        visible={Boolean(selectedCircularGroup)}
+        animationType="slide"
+        onRequestClose={() => setSelectedCircularGroupKey(null)}
+      >
+        {selectedCircularGroup && (
+          <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: topPad }}>
+            <View
+              style={[
+                styles.topHeaderInner,
+                {
+                  backgroundColor: theme.card,
+                  borderBottomWidth: 1,
+                  borderBottomColor: theme.border,
+                  paddingHorizontal: 14,
+                  paddingBottom: 12,
+                },
+              ]}
+            >
+              <Pressable onPress={() => setSelectedCircularGroupKey(null)} style={styles.headerLeft}>
+                <ArrowLeft size={21} color={theme.primary} />
+                <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
+                  {tr(lang, 'সামগ্রিক নিয়োগ বিজ্ঞপ্তি', 'Full Recruitment Circular')}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  void Share.share({
+                    message: `${selectedCircularGroup.headline}\n${selectedCircularGroup.circularUrl}`,
+                  })
+                }
+                style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
+              >
+                <Share2 size={17} color={theme.text} />
+              </Pressable>
+            </View>
+
+            <ScrollView contentContainerStyle={[styles.scrollContent, { paddingBottom: botPad + 24 }]}>
+              <GradientBox
+                colors={['#0F172A', '#1E1B4B', '#3730A3']}
+                style={{ borderRadius: 22, padding: 18, marginBottom: 14 }}
+              >
+                <FloatingOrb size={150} color="#6366F1" top={-50} right={-40} opacity={0.3} />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 8 }}>
+                  <View style={{ backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
+                    <Text style={{ color: '#E0E7FF', fontSize: 11, fontWeight: '800' }}>
+                      {bnNum(selectedCircularGroup.items.length, lang)} {tr(lang, 'টি ক্যাটাগরির পদ', 'Post Categories')}
+                    </Text>
+                  </View>
+                  {selectedCircularGroup.eligibleCount > 0 && (
+                    <View style={{ backgroundColor: 'rgba(16,185,129,0.22)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
+                      <Text style={{ color: '#6EE7B7', fontSize: 11, fontWeight: '900' }}>
+                        ✓ {bnNum(selectedCircularGroup.eligibleCount, lang)} {tr(lang, 'টি পদে আপনার যোগ্যতা মিলেছে', 'Posts Match Your Profile')}
+                      </Text>
+                    </View>
+                  )}
+                  {selectedCircularGroup.deadline && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: 'rgba(239,68,68,0.22)',
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 12,
+                      }}
+                    >
+                      <BlinkingDot size={7} color="#F87171" haloColor="rgba(248,113,113,0.4)" />
+                      <Text style={{ color: '#FECACA', fontSize: 11, fontWeight: '800' }}>
+                        {tr(lang, 'শেষ তারিখ:', 'Deadline:')} {selectedCircularGroup.deadline}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                <Text style={{ color: '#FFFFFF', fontSize: 19, fontWeight: '900', lineHeight: 27 }}>
+                  {selectedCircularGroup.headline}
+                </Text>
+                <Text style={{ color: '#C7D2FE', fontSize: 12.5, marginTop: 4 }}>
+                  {selectedCircularGroup.orgName}
+                </Text>
+
+                <PressScale
+                  onPress={() => setCircularUrl(selectedCircularGroup.circularUrl)}
+                  style={{
+                    marginTop: 14,
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: 14,
+                    paddingVertical: 12,
+                    paddingHorizontal: 14,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <Newspaper size={17} color="#1E1B4B" />
+                  <Text style={{ color: '#1E1B4B', fontWeight: '900', fontSize: 13.5 }}>
+                    {tr(lang, 'সম্পূর্ণ মূল সার্কুলার / PDF বিজ্ঞপ্তি খুলুন', 'Open Complete Official Circular / PDF')}
+                  </Text>
+                </PressScale>
+              </GradientBox>
+
+              <Text style={[styles.secTitle, { color: theme.text, marginBottom: 10 }]}>
+                {tr(
+                  lang,
+                  `এই বিজ্ঞপ্তির সব পদসমূহ (${bnNum(selectedCircularGroup.items.length, lang)}টি)`,
+                  `All Posts in This Circular (${selectedCircularGroup.items.length})`
+                )}
+              </Text>
+
+              {selectedCircularGroup.items.map((item, idx) => renderAnimated(item, idx))}
+            </ScrollView>
+          </View>
+        )}
+      </Modal>
+
+      {/* Startup Notification Mode Question Modal (for existing users on first launch) */}
+      <Modal visible={alertPromptOpen} transparent animationType="fade" onRequestClose={() => void persistAlertMode('both')}>
+        <View style={styles.sheetOverlay}>
+          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: botPad + 18 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 6 }}>
+              <Bell size={20} color={theme.primary} />
+              <Text style={{ color: theme.text, fontSize: 17, fontWeight: '900', flex: 1 }}>
+                {tr(lang, 'কীভাবে চাকরির নোটিফিকেশন পেতে চান?', 'Choose Your Job Notification Style')}
+              </Text>
+            </View>
+            <Text style={{ color: theme.textMuted, fontSize: 12.5, lineHeight: 18, marginBottom: 14 }}>
+              {tr(
+                lang,
+                'আপনার প্রোফাইলের যোগ্যতার সাথে নতুন চাকরি মিললেই JobMama আপনাকে নোটিফিকেশন পাঠাবে। আপনার পছন্দের ধরনটি বেছে নিন:',
+                'Whenever a new circular matches your profile qualifications, JobMama notifies you in your preferred format:'
+              )}
+            </Text>
+            {(
+              [
+                {
+                  id: 'both' as const,
+                  title: 'দুই ভাবেই নোটিফিকেশন চাই (রেকমেন্ডেড ⭐)',
+                  desc: 'সামগ্রিক নিয়োগ বিজ্ঞপ্তি + আপনার যোগ্যতার আলাদা পদ—দুই ভাবেই অ্যালার্ট পাবেন',
+                },
+                {
+                  id: 'circular' as const,
+                  title: 'সামগ্রিক নিয়োগ বিজ্ঞপ্তি আকারে',
+                  desc: 'যেমন: “প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ” — ভেতরে সম্পূর্ণ সার্কুলার',
+                },
+                {
+                  id: 'post' as const,
+                  title: 'শুধু পদ অনুযায়ী আলাদাভাবে',
+                  desc: 'যে নির্দিষ্ট পদে আপনার যোগ্যতা মিলবে শুধু সেই পদের নোটিফিকেশন',
+                },
+              ] as const
+            ).map((opt) => (
+              <PressScale
+                key={opt.id}
+                onPress={() => void persistAlertMode(opt.id)}
+                style={{
+                  padding: 13,
+                  borderRadius: 15,
+                  borderWidth: 1.5,
+                  borderColor: opt.id === 'both' ? theme.primary : theme.border,
+                  backgroundColor: opt.id === 'both' ? theme.primarySoft : theme.inputBg,
+                  marginBottom: 9,
+                }}
+              >
+                <Text style={{ color: opt.id === 'both' ? theme.primary : theme.text, fontWeight: '900', fontSize: 13.5 }}>
+                  {opt.title}
+                </Text>
+                <Text style={{ color: theme.textSub, fontSize: 12, marginTop: 3, lineHeight: 17 }}>{opt.desc}</Text>
+              </PressScale>
+            ))}
+          </View>
         </View>
       </Modal>
 
@@ -1772,9 +2684,22 @@ function JobMamaShell() {
 
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
                   {selectedJob.deadline && (
-                    <View style={[styles.pillMini, { backgroundColor: theme.warningBg, paddingHorizontal: 10, paddingVertical: 5 }]}>
-                      <Text style={{ color: theme.warning, fontWeight: '800', fontSize: 12 }}>
-                        ⏳ {tr(lang, 'শেষ তারিখ:', 'Deadline:')} {selectedJob.deadline}
+                    <View
+                      style={[
+                        styles.pillMini,
+                        {
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          backgroundColor: theme.dangerBg,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                        },
+                      ]}
+                    >
+                      <BlinkingDot size={7} color="#EF4444" haloColor="rgba(239, 68, 68, 0.36)" />
+                      <Text style={{ color: theme.danger, fontWeight: '900', fontSize: 12 }}>
+                        {tr(lang, 'শেষ তারিখ:', 'Deadline:')} {selectedJob.deadline}
                       </Text>
                     </View>
                   )}

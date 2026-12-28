@@ -41,6 +41,8 @@ export type AuthUser = {
   is_admin?: boolean;
 };
 
+export type AlertDeliveryMode = 'both' | 'post' | 'circular';
+
 /* ─────────────── Cinematic splash ─────────────── */
 export function SplashScreenView({ theme, lang }: { theme: AppTheme; lang: Lang }) {
   const logo = useRef(new Animated.Value(0)).current;
@@ -283,12 +285,13 @@ export function AuthScreen({
   );
 }
 
-/* ─────────────── Profile setup ─────────────── */
+/* ─────────────── Profile setup + Notification Mode Onboarding + Animated Upload ─────────────── */
 export function ProfileSetupScreen({
   theme,
   lang,
   initialName,
   initialProfile,
+  initialAlertMode = 'both',
   onSave,
   onSkip,
 }: {
@@ -296,7 +299,8 @@ export function ProfileSetupScreen({
   lang: Lang;
   initialName: string;
   initialProfile: ProfileData;
-  onSave: (p: ProfileData, name: string) => Promise<void>;
+  initialAlertMode?: AlertDeliveryMode;
+  onSave: (p: ProfileData, name: string, alertMode: AlertDeliveryMode) => Promise<void>;
   onSkip: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -310,10 +314,22 @@ export function ProfileSetupScreen({
   const [gpa, setGpa] = useState(initialProfile.education?.[0]?.gpa || '');
   const [subject, setSubject] = useState(initialProfile.education?.[0]?.subject || '');
   const [passingYear, setPassingYear] = useState(initialProfile.education?.[0]?.passingYear || '');
-  const [busy, setBusy] = useState(false);
+  const [alertMode, setAlertMode] = useState<AlertDeliveryMode>(initialAlertMode);
+
+  const [savingStage, setSavingStage] = useState<0 | 1 | 2 | 3>(0);
+  const progAnim = useRef(new Animated.Value(0)).current;
 
   const handleSave = async () => {
-    setBusy(true);
+    if (savingStage > 0) return;
+    setSavingStage(1);
+    progAnim.setValue(0);
+    Animated.timing(progAnim, {
+      toValue: 0.55,
+      duration: 380,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+
     try {
       const done = Boolean(passingYear.trim());
       const next: ProfileData = {
@@ -342,41 +358,139 @@ export function ProfileSetupScreen({
           ...(initialProfile.education || []).slice(1),
         ],
       };
-      await onSave(next, name.trim() || initialName);
-    } finally {
-      setBusy(false);
+
+      setSavingStage(2);
+      Animated.timing(progAnim, {
+        toValue: 0.9,
+        duration: 300,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }).start();
+
+      await onSave(next, name.trim() || initialName, alertMode);
+
+      setSavingStage(3);
+      Animated.timing(progAnim, {
+        toValue: 1,
+        duration: 220,
+        useNativeDriver: false,
+      }).start();
+    } catch {
+      setSavingStage(0);
     }
   };
 
   const input = [styles.input, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }];
 
+  const alertChoices: { id: AlertDeliveryMode; bn: string; descBn: string; en: string; descEn: string }[] = [
+    {
+      id: 'both',
+      bn: 'দুই ভাবেই (সামগ্রিক + পদ অনুযায়ী) ⭐',
+      descBn: 'পূর্ণ নিয়োগ বিজ্ঞপ্তি এবং আপনার যোগ্যতার নির্দিষ্ট পদ—উভয় নোটিফিকেশন পাবেন।',
+      en: 'Both Full Circular & Post-by-Post ⭐',
+      descEn: 'Get full organization circulars plus exact post matches.',
+    },
+    {
+      id: 'post',
+      bn: 'শুধু পদ অনুযায়ী আলাদা নোটিফিকেশন',
+      descBn: 'আপনার শিক্ষাগত যোগ্যতার সাথে যে নির্দিষ্ট পদটি মিলবে শুধু সেটির নোটিফিকেশন।',
+      en: 'Post-by-Post Matches Only',
+      descEn: 'Only individual posts matching your qualification.',
+    },
+    {
+      id: 'circular',
+      bn: 'শুধু সামগ্রিক নিয়োগ বিজ্ঞপ্তি',
+      descBn: 'যেমন: “প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ” — ভেতরে সম্পূর্ণ সার্কুলার।',
+      en: 'Full Organization Circulars Only',
+      descEn: 'Consolidated circular announcements per department.',
+    },
+  ];
+
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: theme.bg }}>
-      <GradientBox colors={['#1E1B4B', '#2E2A85']} style={{ paddingTop: topPad + 10, paddingBottom: 26, paddingHorizontal: 18 }}>
-        <FloatingOrb size={200} color="#6366F1" top={-60} right={-50} opacity={0.3} />
+      <View
+        style={{
+          backgroundColor: '#1E1B4B',
+          paddingTop: topPad + 10,
+          paddingBottom: 22,
+          paddingHorizontal: 18,
+          borderBottomLeftRadius: 26,
+          borderBottomRightRadius: 26,
+          overflow: 'hidden',
+        }}
+      >
+        <FloatingOrb size={190} color="#6366F1" top={-60} right={-40} opacity={0.32} />
+        <FloatingOrb size={140} color="#22D3EE" bottom={-50} left={-30} opacity={0.18} period={8500} />
         <Reveal>
-          <Text style={styles.setupTitle}>{tr(lang, 'আপনার যোগ্যতা সেটআপ করুন', 'Set Up Your Qualifications')}</Text>
+          <View style={styles.heroPill}>
+            <Sparkles size={13} color="#A5F3FC" />
+            <Text style={styles.heroPillText}>
+              {tr(lang, 'স্মার্ট প্রোফাইল ও অ্যালার্ট সেটআপ', 'Smart Profile & Alert Setup')}
+            </Text>
+          </View>
+          <Text style={styles.setupTitle}>{tr(lang, 'আপনার যোগ্যতা ও নোটিফিকেশন পছন্দ', 'Your Qualifications & Alert Mode')}</Text>
           <Text style={styles.setupSub}>
-            {tr(lang, 'সঠিক চাকরির ম্যাচিং ও নোটিফিকেশন পেতে তথ্যগুলো পূরণ করুন।', 'Complete these details for accurate job matches and alerts.')}
+            {tr(
+              lang,
+              'প্রোফাইলের যোগ্যতার সাথে চাকরি মিললেই স্বয়ংক্রিয় নোটিফিকেশন পেতে নিচের তথ্য দিন।',
+              'Fill in your details so matching circulars notify you automatically.'
+            )}
           </Text>
         </Reveal>
-      </GradientBox>
+      </View>
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: botPad + 24 }} keyboardShouldPersistTaps="handled">
-        <Reveal delay={120}>
+        <Reveal delay={90}>
+          {/* Notification Delivery Mode Selector right at Startup */}
+          <View style={[styles.formCard, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 14 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <Bell size={18} color={theme.primary} />
+              <Text style={{ color: theme.text, fontSize: 15, fontWeight: '900', flex: 1 }}>
+                {tr(lang, 'কীভাবে চাকরির নোটিফিকেশন পেতে চান?', 'How would you like job notifications?')}
+              </Text>
+            </View>
+            {alertChoices.map((ch) => {
+              const on = alertMode === ch.id;
+              return (
+                <PressScale
+                  key={ch.id}
+                  onPress={() => setAlertMode(ch.id)}
+                  style={{
+                    borderRadius: 15,
+                    borderWidth: on ? 1.8 : 1,
+                    borderColor: on ? theme.primary : theme.border,
+                    backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                    padding: 12,
+                    marginBottom: 8,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={{ color: on ? theme.primary : theme.text, fontSize: 13.5, fontWeight: '800', flex: 1 }}>
+                      {lang === 'en' ? ch.en : ch.bn}
+                    </Text>
+                    <CheckCircle2 size={17} color={on ? theme.primary : theme.textMuted} />
+                  </View>
+                  <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4, lineHeight: 17 }}>
+                    {lang === 'en' ? ch.descEn : ch.descBn}
+                  </Text>
+                </PressScale>
+              );
+            })}
+          </View>
+
           <View style={[styles.formCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'পূর্ণ নাম', 'Full Name')}</Text>
             <TextInput value={name} onChangeText={setName} placeholder={tr(lang, 'আপনার নাম', 'Your full name')} placeholderTextColor={theme.textMuted} style={input} />
 
             <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'জন্মতারিখ (YYYY-MM-DD)', 'Date of Birth (YYYY-MM-DD)')}</Text>
-            <TextInput value={dob} onChangeText={setDob} placeholder="1999-06-15" placeholderTextColor={theme.textMuted} style={input} />
+            <TextInput value={dob} onChangeText={setDob} placeholder="2002-01-22" placeholderTextColor={theme.textMuted} style={input} />
 
             <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'স্থায়ী জেলা', 'District')}</Text>
-            <TextInput value={district} onChangeText={setDistrict} placeholder={tr(lang, 'যেমন: ঢাকা, চট্টগ্রাম', 'e.g. Dhaka')} placeholderTextColor={theme.textMuted} style={input} />
+            <TextInput value={district} onChangeText={setDistrict} placeholder={tr(lang, 'যেমন: ময়মনসিংহ, ঢাকা', 'e.g. Mymensingh, Dhaka')} placeholderTextColor={theme.textMuted} style={input} />
 
             <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'সর্বোচ্চ শিক্ষাগত যোগ্যতা', 'Highest Education')}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-              {GENERAL_EDUCATION_LEVELS.slice(0, 8).map((lv) => {
+              {GENERAL_EDUCATION_LEVELS.slice(0, 9).map((lv) => {
                 const active = eduLevel === lv.id;
                 return (
                   <PressScale
@@ -402,14 +516,48 @@ export function ProfileSetupScreen({
             </View>
 
             <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'বিষয় / বিভাগ', 'Subject / Major')}</Text>
-            <TextInput value={subject} onChangeText={setSubject} placeholder={tr(lang, 'যেমন: বাংলা, CSE, অর্থনীতি', 'e.g. CSE, Economics')} placeholderTextColor={theme.textMuted} style={input} />
+            <TextInput value={subject} onChangeText={setSubject} placeholder={tr(lang, 'যেমন: গণিত, বাংলা, CSE', 'e.g. Mathematics, CSE')} placeholderTextColor={theme.textMuted} style={input} />
 
-            <PressScale onPress={handleSave} disabled={busy} style={[styles.saveCta, { backgroundColor: theme.primary }]}>
-              <ShimmerSweep width={340} />
-              {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.saveCtaText}>{tr(lang, 'সংরক্ষণ করে অ্যাপে প্রবেশ করুন', 'Save & Enter App')}</Text>}
-            </PressScale>
+            {savingStage > 0 ? (
+              <View
+                style={{
+                  borderRadius: 16,
+                  padding: 16,
+                  backgroundColor: '#1E1B4B',
+                  alignItems: 'center',
+                  marginTop: 6,
+                }}
+              >
+                <View style={{ width: 46, height: 46, alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
+                  <PulseRing size={44} color="rgba(52,211,153,0.55)" />
+                  <ShieldCheck size={24} color="#34D399" />
+                </View>
+                <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '800', marginBottom: 8 }}>
+                  {savingStage === 1
+                    ? tr(lang, 'আপনার প্রোফাইল সুরক্ষিতভাবে সংরক্ষণ হচ্ছে…', 'Saving your profile securely…')
+                    : savingStage === 2
+                      ? tr(lang, 'যোগ্যতা ও নোটিফিকেশন ম্যাচিং প্রস্তুত হচ্ছে…', 'Preparing personalized job matches…')
+                      : tr(lang, 'সম্পন্ন! ড্যাশবোর্ডে প্রবেশ করা হচ্ছে ✓', 'Ready! Entering dashboard ✓')}
+                </Text>
+                <View style={{ width: '100%', height: 7, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.16)', overflow: 'hidden' }}>
+                  <Animated.View
+                    style={{
+                      height: '100%',
+                      borderRadius: 4,
+                      backgroundColor: '#34D399',
+                      width: progAnim.interpolate({ inputRange: [0, 1], outputRange: ['8%', '100%'] }),
+                    }}
+                  />
+                </View>
+              </View>
+            ) : (
+              <PressScale onPress={handleSave} style={[styles.saveCta, { backgroundColor: theme.primary }]}>
+                <ShimmerSweep width={340} />
+                <Text style={styles.saveCtaText}>{tr(lang, 'সংরক্ষণ করে অ্যাপে প্রবেশ করুন', 'Save & Enter App')}</Text>
+              </PressScale>
+            )}
 
-            <Pressable onPress={onSkip} style={{ alignItems: 'center', paddingVertical: 12 }}>
+            <Pressable onPress={onSkip} disabled={savingStage > 0} style={{ alignItems: 'center', paddingVertical: 12 }}>
               <Text style={{ color: theme.textMuted, fontSize: 13, fontWeight: '700' }}>{tr(lang, 'এখন স্কিপ করুন →', 'Skip for now →')}</Text>
             </Pressable>
           </View>

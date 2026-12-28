@@ -3,20 +3,9 @@ export function youtubeEmbedHtml(
   opts: { autoplay?: boolean; mute?: boolean; loop?: boolean } = {}
 ): string {
   const safeId = String(videoId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-  const params = new URLSearchParams({
-    autoplay: opts.autoplay === false ? '0' : '1',
-    mute: opts.mute ? '1' : '0',
-    playsinline: '1',
-    rel: '0',
-    modestbranding: '1',
-    enablejsapi: '1',
-    origin: 'https://jobmama.pages.dev',
-  });
-  if (opts.loop) {
-    params.set('loop', '1');
-    params.set('playlist', safeId);
-  }
-  const src = `https://www.youtube.com/embed/${safeId}?${params.toString()}`;
+  const autoplay = opts.autoplay === false ? 0 : 1;
+  const mute = opts.mute ? 1 : 0;
+  const loopPart = opts.loop ? `loop: 1, playlist: '${safeId}',` : '';
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -26,16 +15,71 @@ export function youtubeEmbedHtml(
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
-  iframe { width: 100%; height: 100%; border: 0; display: block; }
+  #player, iframe { width: 100%; height: 100%; border: 0; display: block; }
 </style>
 </head>
 <body>
-  <iframe
-    src="${src}"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-    allowfullscreen
-    referrerpolicy="strict-origin-when-cross-origin"
-  ></iframe>
+  <div id="player"></div>
+  <script>
+    var player = null;
+    var ready = false;
+    var pendingRate = 1;
+    var tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    document.head.appendChild(tag);
+
+    function onYouTubeIframeAPIReady() {
+      player = new YT.Player('player', {
+        videoId: '${safeId}',
+        playerVars: {
+          autoplay: ${autoplay},
+          mute: ${mute},
+          playsinline: 1,
+          rel: 0,
+          modestbranding: 1,
+          origin: 'https://jobmama.pages.dev',
+          ${loopPart}
+        },
+        events: {
+          onReady: function(e) {
+            ready = true;
+            if (pendingRate !== 1) {
+              try { e.target.setPlaybackRate(pendingRate); } catch(err) {}
+            }
+            if (${autoplay} === 1) {
+              try { e.target.playVideo(); } catch(err) {}
+            }
+          }
+        }
+      });
+    }
+
+    window.__jmSeekBy = function(deltaSec) {
+      if (!ready || !player || !player.getCurrentTime) return;
+      try {
+        var cur = player.getCurrentTime() || 0;
+        player.seekTo(Math.max(0, cur + deltaSec), true);
+      } catch(e) {}
+    };
+    window.__jmSetRate = function(rate) {
+      pendingRate = rate;
+      if (!ready || !player || !player.setPlaybackRate) return;
+      try { player.setPlaybackRate(rate); } catch(e) {}
+    };
+    window.__jmTogglePlay = function() {
+      if (!ready || !player || !player.getPlayerState) return;
+      try {
+        var st = player.getPlayerState();
+        if (st === 1) player.pauseVideo(); else player.playVideo();
+      } catch(e) {}
+    };
+    window.__jmToggleMute = function() {
+      if (!ready || !player || !player.isMuted) return;
+      try {
+        if (player.isMuted()) player.unMute(); else player.mute();
+      } catch(e) {}
+    };
+  </script>
 </body>
 </html>`;
 }

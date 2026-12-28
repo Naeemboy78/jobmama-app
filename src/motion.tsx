@@ -180,8 +180,8 @@ export function GradientBox({
 }) {
   const id = useRef(`g${Math.random().toString(36).slice(2, 8)}`).current;
   return (
-    <View style={[{ overflow: 'hidden' }, style]}>
-      <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" preserveAspectRatio="none">
+    <View style={[{ overflow: 'hidden', backgroundColor: colors[0] || '#1E1B4B' }, style]}>
+      <Svg style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} width="100%" height="100%" preserveAspectRatio="none">
         <Defs>
           <LinearGradient id={id} x1={start.x} y1={start.y} x2={end.x} y2={end.y}>
             {colors.map((c, i) => (
@@ -328,6 +328,68 @@ export function Skeleton({ height = 90, radius = 18, color = '#E2E8F0' }: { heig
     return () => loop.stop();
   }, [v]);
   return <Animated.View style={{ height, borderRadius: radius, backgroundColor: color, opacity: v, marginBottom: 11 }} />;
+}
+
+/* ────────────── BlinkingDot: pulsing red/emerald live LED light (for deadlines & live badges) ────────────── */
+export function BlinkingDot({
+  color = '#EF4444',
+  haloColor,
+  size = 8,
+  urgent = true,
+}: {
+  color?: string;
+  haloColor?: string;
+  size?: number;
+  urgent?: boolean;
+}) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: urgent ? 650 : 1100,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: urgent ? 650 : 1100,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, urgent]);
+
+  const halo = size * 2.3;
+  return (
+    <View style={{ width: halo, height: halo, alignItems: 'center', justifyContent: 'center' }}>
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          width: halo,
+          height: halo,
+          borderRadius: halo / 2,
+          backgroundColor: haloColor || color,
+          opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.14, 0.52] }),
+          transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.75, 1.22] }) }],
+        }}
+      />
+      <Animated.View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: color,
+          opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] }),
+        }}
+      />
+    </View>
+  );
 }
 
 /* ────────────── Animated progress bar ────────────── */

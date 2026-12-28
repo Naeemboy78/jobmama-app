@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -12,10 +12,42 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
-import { BookOpen, ExternalLink, PlayCircle, Search, Trophy, X } from 'lucide-react-native';
+import {
+  Bookmark,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FastForward,
+  FileText,
+  GraduationCap,
+  Play,
+  PlayCircle,
+  Rewind,
+  Search,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Trophy,
+  Volume2,
+  X,
+} from 'lucide-react-native';
 import { apiFetch, bnNum } from './api';
 import { youtubeEmbedHtml } from './mediaHtml';
+import {
+  AnimatedBar,
+  BlinkingDot,
+  CountUp,
+  FloatingOrb,
+  GradientBox,
+  PressScale,
+  Reveal,
+  ShimmerSweep,
+  Skeleton,
+} from './motion';
 import { tr, type AppTheme, type Lang } from './theme';
 
 type Exam = { exam_id: string; name_bn: string; name_en: string; category: string };
@@ -53,17 +85,26 @@ type Material = {
   url?: string | null;
 };
 
+const DONE_STORE_KEY = 'jm-academy-done-v1';
+const SAVED_STORE_KEY = 'jm-academy-saved-v1';
+const NOTES_STORE_KEY = 'jm-academy-notes-v1';
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+
 export function AcademyScreen({
   token,
   theme,
   lang,
   onStartPractice,
+  onAskMentor,
 }: {
   token: string;
   theme: AppTheme;
   lang: Lang;
   onStartPractice?: (examId: string, nodeId: string, topicTitle: string) => void;
+  onAskMentor?: (prompt: string) => void;
 }) {
+  const playerWebRef = useRef<any>(null);
+
   const [exams, setExams] = useState<Exam[]>([]);
   const [examId, setExamId] = useState('exam_bcs');
   const [nodes, setNodes] = useState<Node[]>([]);
@@ -73,16 +114,42 @@ export function AcademyScreen({
   const [subtrack, setSubtrack] = useState('');
   const [subjectId, setSubjectId] = useState('');
   const [search, setSearch] = useState('');
-  const [onlyWithVideo, setOnlyWithVideo] = useState(false);
+  const [filterMode, setFilterMode] = useState<'all' | 'videos' | 'saved' | 'done'>('all');
+  const [collapsedSubjects, setCollapsedSubjects] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
 
+  // Learner persistence (completed topics, bookmarked topic IDs, per-topic study notes)
+  const [doneNodes, setDoneNodes] = useState<string[]>([]);
+  const [savedNodes, setSavedNodes] = useState<string[]>([]);
+  const [notesMap, setNotesMap] = useState<Record<string, string>>({});
+
+  // Video Classroom state
   const [activeTopic, setActiveTopic] = useState<Node | null>(null);
   const [videos, setVideos] = useState<Material[]>([]);
   const [playingMaterial, setPlayingMaterial] = useState<Material | null>(null);
   const [activeVideoId, setActiveVideoId] = useState<string>('');
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [loadingLesson, setLoadingLesson] = useState(false);
   const [playbackBusy, setPlaybackBusy] = useState(false);
   const [playbackErr, setPlaybackErr] = useState('');
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [dRaw, sRaw, nRaw] = await Promise.all([
+          AsyncStorage.getItem(DONE_STORE_KEY),
+          AsyncStorage.getItem(SAVED_STORE_KEY),
+          AsyncStorage.getItem(NOTES_STORE_KEY),
+        ]);
+        if (dRaw) setDoneNodes(JSON.parse(dRaw));
+        if (sRaw) setSavedNodes(JSON.parse(sRaw));
+        if (nRaw) setNotesMap(JSON.parse(nRaw));
+      } catch {
+        /* ignore */
+      }
+    })();
+  }, []);
 
   // 1. Load all 16 exam categories
   useEffect(() => {
@@ -100,12 +167,13 @@ export function AcademyScreen({
     })();
   }, [token]);
 
-  // 2. Load syllabus + library index (`mode=index&member=1`) for selected exam
+  // 2. Load syllabus + library index
   useEffect(() => {
     let active = true;
     setLoading(true);
     setSubtrack('');
     setSubjectId('');
+    setCollapsedSubjects({});
     void (async () => {
       try {
         const [syl, lib] = await Promise.all([
@@ -137,7 +205,6 @@ export function AcademyScreen({
     };
   }, [examId, token]);
 
-  // Map how many videos each node_id has
   const videoCountByNode = useMemo(() => {
     const map = new Map<string, number>();
     for (const item of indexItems) {
@@ -151,8 +218,7 @@ export function AcademyScreen({
   const subtracks = track?.subtracks || [];
   const activeSub = subtracks.find((s) => s.key === subtrack) || null;
 
-  // Build clean subject -> chapters -> topics structure from `tree` or flat `nodes`
-  const structuredSubjects = useMemo(() => {
+  const { structuredSubjects, flatTopics } = useMemo(() => {
     const rootSubjects = tree.length
       ? tree
       : nodes.filter((n) => !n.parent_id || n.node_type === 'subject');
@@ -176,8 +242,18 @@ export function AcademyScreen({
     };
 
     const q = search.trim().toLowerCase();
+    const allOrderedTopics: Node[] = [];
 
-    return baseSubjects
+    const passFilter = (t: Node, parentText: string) => {
+      const hasVid = (videoCountByNode.get(t.node_id) || 0) > 0;
+      if (filterMode === 'videos' && !hasVid) return false;
+      if (filterMode === 'saved' && !savedNodes.includes(t.node_id)) return false;
+      if (filterMode === 'done' && !doneNodes.includes(t.node_id)) return false;
+      if (!q) return true;
+      return `${t.title_bn} ${t.title_en} ${parentText}`.toLowerCase().includes(q);
+    };
+
+    const groups = baseSubjects
       .filter((subj) => !subjectId || subj.node_id === subjectId)
       .map((subj) => {
         const direct = getChildren(subj);
@@ -192,15 +268,11 @@ export function AcademyScreen({
 
         for (const child of direct) {
           if (child.node_type === 'chapter' || getChildren(child).length > 0) {
-            const leaves = collectLeaves(child).filter((t) => {
-              const hasVid = (videoCountByNode.get(t.node_id) || 0) > 0;
-              if (onlyWithVideo && !hasVid) return false;
-              if (!q) return true;
-              return `${t.title_bn} ${t.title_en} ${child.title_bn} ${child.title_en}`
-                .toLowerCase()
-                .includes(q);
-            });
+            const leaves = collectLeaves(child).filter((t) =>
+              passFilter(t, `${child.title_bn} ${child.title_en}`)
+            );
             if (leaves.length) {
+              allOrderedTopics.push(...leaves);
               chapters.push({
                 id: child.node_id,
                 title_bn: child.title_bn,
@@ -208,13 +280,9 @@ export function AcademyScreen({
                 topics: leaves,
               });
             }
-          } else {
-            const hasVid = (videoCountByNode.get(child.node_id) || 0) > 0;
-            const matchQ =
-              !q || `${child.title_bn} ${child.title_en} ${subj.title_bn}`.toLowerCase().includes(q);
-            if ((!onlyWithVideo || hasVid) && matchQ) {
-              looseTopics.push(child);
-            }
+          } else if (passFilter(child, `${subj.title_bn} ${subj.title_en}`)) {
+            allOrderedTopics.push(child);
+            looseTopics.push(child);
           }
         }
 
@@ -227,8 +295,8 @@ export function AcademyScreen({
           });
         }
 
-        // If subject itself has videos directly attached and no children
-        if (!direct.length && (videoCountByNode.get(subj.node_id) || 0) > 0) {
+        if (!direct.length && (videoCountByNode.get(subj.node_id) || 0) > 0 && passFilter(subj, '')) {
+          allOrderedTopics.push(subj);
           chapters.push({
             id: `${subj.node_id}-self`,
             title_bn: subj.title_bn,
@@ -240,7 +308,9 @@ export function AcademyScreen({
         return { subject: subj, chapters };
       })
       .filter((g) => g.chapters.length > 0);
-  }, [tree, nodes, activeSub, subjectId, search, onlyWithVideo, videoCountByNode]);
+
+    return { structuredSubjects: groups, flatTopics: allOrderedTopics };
+  }, [tree, nodes, activeSub, subjectId, search, filterMode, videoCountByNode, savedNodes, doneNodes]);
 
   const allSubjectsForFilter = useMemo(() => {
     const roots = tree.length ? tree : nodes.filter((n) => !n.parent_id || n.node_type === 'subject');
@@ -251,11 +321,11 @@ export function AcademyScreen({
     return roots;
   }, [tree, nodes, activeSub]);
 
-  // Resolve real YouTube video_id via `POST /academy/playback` (exact live Website contract!)
   const resolveAndPlay = useCallback(
     async (mat: Material) => {
       setPlayingMaterial(mat);
       setPlaybackErr('');
+      setPlaybackSpeed(1);
       if (mat.video_id && /^[a-zA-Z0-9_-]{11}$/.test(mat.video_id)) {
         setActiveVideoId(mat.video_id);
         return;
@@ -290,6 +360,7 @@ export function AcademyScreen({
       setPlayingMaterial(null);
       setActiveVideoId('');
       setPlaybackErr('');
+      setNotesOpen(false);
       setLoadingLesson(true);
       try {
         const res = await apiFetch<{ items?: Material[] }>(
@@ -310,10 +381,68 @@ export function AcademyScreen({
     [examId, token, resolveAndPlay]
   );
 
+  const toggleDone = async (nodeId: string) => {
+    const exists = doneNodes.includes(nodeId);
+    const next = exists ? doneNodes.filter((x) => x !== nodeId) : [nodeId, ...doneNodes];
+    setDoneNodes(next);
+    void AsyncStorage.setItem(DONE_STORE_KEY, JSON.stringify(next));
+    await apiFetch('/academy/progress', token, {
+      method: 'PUT',
+      body: JSON.stringify({ exam_id: examId, node_id: nodeId, status: exists ? 'in_progress' : 'completed' }),
+    }).catch(() => {});
+  };
+
+  const toggleSaved = (nodeId: string) => {
+    const exists = savedNodes.includes(nodeId);
+    const next = exists ? savedNodes.filter((x) => x !== nodeId) : [nodeId, ...savedNodes];
+    setSavedNodes(next);
+    void AsyncStorage.setItem(SAVED_STORE_KEY, JSON.stringify(next));
+  };
+
+  const saveTopicNote = (nodeId: string, text: string) => {
+    const next = { ...notesMap, [nodeId]: text };
+    setNotesMap(next);
+    void AsyncStorage.setItem(NOTES_STORE_KEY, JSON.stringify(next));
+  };
+
+  const execPlayerJs = (js: string) => {
+    playerWebRef.current?.injectJavaScript(`${js}; true;`);
+  };
+
+  const stepLesson = (dir: -1 | 1) => {
+    if (videos.length > 1 && playingMaterial) {
+      const curEp = videos.findIndex((v) => v.id === playingMaterial.id);
+      const nextEp = curEp + dir;
+      if (nextEp >= 0 && nextEp < videos.length) {
+        void resolveAndPlay(videos[nextEp]);
+        return;
+      }
+    }
+    if (activeTopic && flatTopics.length > 1) {
+      const curTp = flatTopics.findIndex((t) => t.node_id === activeTopic.node_id);
+      const nextTp = curTp + dir;
+      if (nextTp >= 0 && nextTp < flatTopics.length) {
+        void openTopic(flatTopics[nextTp]);
+      }
+    }
+  };
+
   const totalVideoClasses = useMemo(
     () => indexItems.filter((x) => x.kind === 'video').length,
     [indexItems]
   );
+
+  const examCompletedCount = useMemo(() => {
+    const nodeSet = new Set(nodes.map((n) => n.node_id));
+    return doneNodes.filter((id) => nodeSet.has(id)).length;
+  }, [nodes, doneNodes]);
+
+  const progressPct = useMemo(() => {
+    const denom = Math.max(1, indexItems.length || nodes.length || 1);
+    return Math.min(100, Math.round((examCompletedCount / denom) * 100));
+  }, [examCompletedCount, indexItems.length, nodes.length]);
+
+  const activeExamObj = exams.find((e) => e.exam_id === examId);
 
   return (
     <ScrollView
@@ -321,32 +450,58 @@ export function AcademyScreen({
       contentContainerStyle={s.wrap}
       showsVerticalScrollIndicator={false}
     >
-      {/* Header Banner */}
-      <View style={s.heroBox}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text style={s.heroTitle}>JobMama Academy</Text>
-          <View style={s.countPill}>
-            <Text style={s.countPillText}>
-              {bnNum(totalVideoClasses, lang)} {tr(lang, 'টি ক্লাস', 'Classes')}
-            </Text>
-          </View>
-        </View>
-        <Text style={s.heroSub}>
-          {track?.marks_summary_bn ||
-            tr(
-              lang,
-              '১৬টি পরীক্ষার পূর্ণ সিলেবাস, অধ্যায়ভিত্তিক ফ্রি ভিডিও ক্লাস ও টপিক প্র্যাকটিস',
-              'Full syllabus, chapter-wise free video classes & topic practice'
-            )}
-        </Text>
-      </View>
+      {/* Cinematic Academy Hero Stage */}
+      <Reveal delay={0} distance={18}>
+        <GradientBox colors={['#090D24', '#1E1B4B', '#134E4A']} style={s.heroBox}>
+          <FloatingOrb size={180} color="#6366F1" top={-60} right={-40} opacity={0.35} />
+          <FloatingOrb size={140} color="#10B981" bottom={-50} left={-30} opacity={0.25} period={8200} />
 
-      {/* Exam Selector */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <View style={s.liveTag}>
+              <BlinkingDot color="#34D399" size={7} urgent={false} />
+              <Text style={s.liveTagText}>
+                {tr(lang, 'ফ্রি স্মার্ট ক্লাসরুম', 'Free Smart Classroom')}
+              </Text>
+            </View>
+            <View style={s.countPill}>
+              <CountUp
+                value={totalVideoClasses}
+                format={(n) => `${bnNum(n, lang)} ${tr(lang, 'টি ভিডিও ক্লাস', 'Classes')}`}
+                style={s.countPillText}
+              />
+            </View>
+          </View>
+
+          <Text style={s.heroTitle}>
+            {activeExamObj ? (lang === 'en' ? activeExamObj.name_en : activeExamObj.name_bn) : 'JobMama Academy'}
+          </Text>
+          <Text style={s.heroSub}>
+            {track?.marks_summary_bn ||
+              tr(
+                lang,
+                'অফিসিয়াল সিলেবাস, অধ্যায়ভিত্তিক এইচডি ভিডিও লেকচার, নোট ও প্র্যাকটিস কুইজ।',
+                'Official syllabus, chapter-wise HD lectures, study notes & topic MCQs.'
+              )}
+          </Text>
+
+          <View style={{ marginTop: 12 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={{ color: '#A5F3FC', fontSize: 11.5, fontWeight: '800' }}>
+                {tr(lang, `আপনার অগ্রগতি · ${bnNum(examCompletedCount, lang)}টি সম্পন্ন`, `Your Progress · ${examCompletedCount} Done`)}
+              </Text>
+              <Text style={{ color: '#34D399', fontSize: 11.5, fontWeight: '900' }}>{bnNum(progressPct, lang)}%</Text>
+            </View>
+            <AnimatedBar percent={progressPct} color="#34D399" track="rgba(255,255,255,0.16)" />
+          </View>
+        </GradientBox>
+      </Reveal>
+
+      {/* 16 Exam Selector */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.pills}>
         {exams.map((ex) => {
           const on = examId === ex.exam_id;
           return (
-            <Pressable
+            <PressScale
               key={ex.exam_id}
               style={[
                 s.pill,
@@ -360,15 +515,15 @@ export function AcademyScreen({
               <Text style={{ color: on ? '#FFFFFF' : theme.text, fontWeight: '800', fontSize: 13 }}>
                 {lang === 'en' ? ex.name_en : ex.name_bn}
               </Text>
-            </Pressable>
+            </PressScale>
           );
         })}
       </ScrollView>
 
-      {/* Unit / Track Selector (University Admission, Medical/Nursing, BCS Written, Bank, etc.) */}
+      {/* Unit / Subtrack Selector */}
       {subtracks.length > 1 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.pills}>
-          <Pressable
+          <PressScale
             style={[
               s.subPill,
               {
@@ -384,11 +539,11 @@ export function AcademyScreen({
             <Text style={{ color: !subtrack ? '#FFFFFF' : theme.textSub, fontSize: 12, fontWeight: '800' }}>
               {tr(lang, 'সকল ইউনিট / ট্র্যাক', 'All Units / Tracks')}
             </Text>
-          </Pressable>
+          </PressScale>
           {subtracks.map((st) => {
             const on = subtrack === st.key;
             return (
-              <Pressable
+              <PressScale
                 key={st.key}
                 style={[
                   s.subPill,
@@ -405,7 +560,7 @@ export function AcademyScreen({
                 <Text style={{ color: on ? '#FFFFFF' : theme.textSub, fontSize: 12, fontWeight: '800' }}>
                   {lang === 'en' ? st.title_en : st.title_bn}
                 </Text>
-              </Pressable>
+              </PressScale>
             );
           })}
         </ScrollView>
@@ -414,7 +569,7 @@ export function AcademyScreen({
       {/* Subject Filter */}
       {allSubjectsForFilter.length > 1 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.pills}>
-          <Pressable
+          <PressScale
             style={[
               s.subPill,
               {
@@ -427,11 +582,11 @@ export function AcademyScreen({
             <Text style={{ color: !subjectId ? theme.primary : theme.textSub, fontSize: 12, fontWeight: '800' }}>
               {tr(lang, 'সব বিষয়', 'All Subjects')}
             </Text>
-          </Pressable>
+          </PressScale>
           {allSubjectsForFilter.map((sub) => {
             const on = subjectId === sub.node_id;
             return (
-              <Pressable
+              <PressScale
                 key={sub.node_id}
                 style={[
                   s.subPill,
@@ -445,132 +600,179 @@ export function AcademyScreen({
                 <Text style={{ color: on ? theme.primary : theme.textSub, fontSize: 12, fontWeight: '800' }}>
                   {lang === 'en' ? sub.title_en : sub.title_bn}
                 </Text>
-              </Pressable>
+              </PressScale>
             );
           })}
         </ScrollView>
       )}
 
-      {/* Search + Video Filter Row */}
-      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-        <View style={[s.searchWrap, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <Search size={16} color={theme.textMuted} />
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder={tr(lang, 'অধ্যায় বা টপিক খুঁজুন…', 'Search chapter or topic…')}
-            placeholderTextColor={theme.textMuted}
-            style={[s.searchInput, { color: theme.text }]}
-          />
-          {Boolean(search) && (
-            <Pressable onPress={() => setSearch('')}>
-              <X size={15} color={theme.textMuted} />
-            </Pressable>
-          )}
-        </View>
-        <Pressable
-          onPress={() => setOnlyWithVideo((v) => !v)}
-          style={[
-            s.filterVidBtn,
-            {
-              backgroundColor: onlyWithVideo ? theme.success : theme.card,
-              borderColor: onlyWithVideo ? theme.success : theme.border,
-            },
-          ]}
-        >
-          <Text style={{ color: onlyWithVideo ? '#FFFFFF' : theme.textSub, fontSize: 11, fontWeight: '800' }}>
-            {tr(lang, 'শুধু ভিডিও', 'Videos')}
-          </Text>
-        </Pressable>
+      {/* Search + Mode Filter Chips */}
+      <View style={[s.searchWrap, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <Search size={16} color={theme.textMuted} />
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder={tr(lang, 'অধ্যায় বা টপিক খুঁজুন…', 'Search chapter or topic…')}
+          placeholderTextColor={theme.textMuted}
+          style={[s.searchInput, { color: theme.text }]}
+        />
+        {Boolean(search) && (
+          <Pressable onPress={() => setSearch('')}>
+            <X size={15} color={theme.textMuted} />
+          </Pressable>
+        )}
       </View>
 
-      {/* Quick Practice Exam CTA for Selected Exam */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.pills}>
+        {([
+          ['all', 'সব টপিক', 'All Topics'],
+          ['videos', '▶ ভিডিও ক্লাসসহ', '▶ With Videos'],
+          ['saved', `🔖 বুকমার্ক (${bnNum(savedNodes.length, lang)})`, `🔖 Saved (${savedNodes.length})`],
+          ['done', `✓ সম্পন্ন (${bnNum(doneNodes.length, lang)})`, `✓ Done (${doneNodes.length})`],
+        ] as const).map(([fid, bn, en]) => {
+          const on = filterMode === fid;
+          return (
+            <PressScale
+              key={fid}
+              onPress={() => setFilterMode(fid)}
+              style={[
+                s.subPill,
+                {
+                  backgroundColor: on ? theme.navy : theme.card,
+                  borderColor: on ? theme.navy : theme.border,
+                },
+              ]}
+            >
+              <Text style={{ color: on ? '#FFFFFF' : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                {lang === 'en' ? en : bn}
+              </Text>
+            </PressScale>
+          );
+        })}
+      </ScrollView>
+
+      {/* Quick Practice Exam CTA */}
       {onStartPractice && (
-        <Pressable
+        <PressScale
           onPress={() => {
-            const exObj = exams.find((e) => e.exam_id === examId);
-            onStartPractice(examId, subjectId || '', exObj?.name_bn || 'মডেল টেস্ট');
+            onStartPractice(examId, subjectId || '', activeExamObj?.name_bn || 'মডেল টেস্ট');
           }}
-          style={[s.practiceBanner, { backgroundColor: theme.primarySoft, borderColor: theme.primary }]}
+          style={[s.practiceBanner, { backgroundColor: theme.primarySoft, borderColor: theme.primary, overflow: 'hidden' }]}
         >
-          <Trophy size={18} color={theme.primary} />
+          <ShimmerSweep width={360} />
+          <Trophy size={19} color={theme.primary} />
           <View style={{ flex: 1 }}>
             <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 13.5 }}>
-              {tr(lang, 'এই পরীক্ষার প্র্যাকটিস এমসিকিউ ও মডেল টেস্ট দিন', 'Take Practice MCQs & Model Test for this Exam')}
+              {tr(lang, 'এই পরীক্ষার প্র্যাকটিস এমসিকিউ ও মডেল টেস্ট দিন', 'Take Practice MCQs & Model Test')}
             </Text>
           </View>
-          <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 14 }}>→</Text>
-        </Pressable>
+          <ChevronRight size={18} color={theme.primary} />
+        </PressScale>
       )}
 
-      {/* Syllabus Subjects -> Chapters -> Topics */}
+      {/* Animated Syllabus Subjects -> Chapters -> Topics */}
       {loading ? (
-        <ActivityIndicator size="large" color={theme.primary} style={{ marginVertical: 36 }} />
+        <View style={{ marginTop: 6 }}>
+          <Skeleton height={110} color={theme.chipBg} />
+          <Skeleton height={140} color={theme.chipBg} />
+          <Skeleton height={110} color={theme.chipBg} />
+        </View>
       ) : structuredSubjects.length === 0 ? (
         <View style={[s.emptyBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <BookOpen size={26} color={theme.textMuted} />
           <Text style={{ color: theme.textMuted, marginTop: 8, fontWeight: '600' }}>
-            {tr(lang, 'এই ফিল্টারে কোনো টপিক পাওয়া যায়নি।', 'No topics found for this filter.')}
+            {tr(lang, 'এই ফিল্টারে কোনো টপিক পাওয়া যায়নি।', 'No topics match this filter.')}
           </Text>
         </View>
       ) : (
-        structuredSubjects.map(({ subject, chapters }) => (
-          <View
-            key={subject.node_id}
-            style={[s.subjectCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <Text style={[s.subjectHeading, { color: theme.primary }]}>
-              📚 {lang === 'en' ? subject.title_en : subject.title_bn}
-            </Text>
+        structuredSubjects.map(({ subject, chapters }, sIdx) => {
+          const isCollapsed = Boolean(collapsedSubjects[subject.node_id]);
+          const topicTotal = chapters.reduce((acc, c) => acc + c.topics.length, 0);
+          return (
+            <Reveal key={subject.node_id} index={sIdx} distance={16} duration={480}>
+              <View style={[s.subjectCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Pressable
+                  onPress={() =>
+                    setCollapsedSubjects((p) => ({ ...p, [subject.node_id]: !p[subject.node_id] }))
+                  }
+                  style={s.subjectHeadRow}
+                >
+                  <View style={[s.subjectIconBox, { backgroundColor: theme.primarySoft }]}>
+                    <GraduationCap size={18} color={theme.primary} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[s.subjectHeading, { color: theme.text }]}>
+                      {lang === 'en' ? subject.title_en : subject.title_bn}
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11.5, fontWeight: '600' }}>
+                      {bnNum(chapters.length, lang)} {tr(lang, 'টি অধ্যায়', 'chapters')} · {bnNum(topicTotal, lang)}{' '}
+                      {tr(lang, 'টি টপিক', 'topics')}
+                    </Text>
+                  </View>
+                  {isCollapsed ? (
+                    <ChevronRight size={19} color={theme.textMuted} />
+                  ) : (
+                    <ChevronDown size={19} color={theme.primary} />
+                  )}
+                </Pressable>
 
-            {chapters.map((ch) => (
-              <View key={ch.id} style={[s.chapterBlock, { borderTopColor: theme.border }]}>
-                <Text style={[s.chapterHeading, { color: theme.text }]}>
-                  {lang === 'en' ? ch.title_en : ch.title_bn}
-                </Text>
+                {!isCollapsed &&
+                  chapters.map((ch) => (
+                    <View key={ch.id} style={[s.chapterBlock, { borderTopColor: theme.border }]}>
+                      <Text style={[s.chapterHeading, { color: theme.primary }]}>
+                        {lang === 'en' ? ch.title_en : ch.title_bn}
+                      </Text>
 
-                {ch.topics.map((tp) => {
-                  const vidCount = videoCountByNode.get(tp.node_id) || 0;
-                  return (
-                    <Pressable
-                      key={tp.node_id}
-                      onPress={() => void openTopic(tp)}
-                      style={({ pressed }) => [
-                        s.topicRow,
-                        {
-                          backgroundColor: theme.cardAlt,
-                          borderColor: theme.border,
-                          opacity: pressed ? 0.85 : 1,
-                        },
-                      ]}
-                    >
-                      <PlayCircle size={18} color={vidCount > 0 ? theme.success : theme.textMuted} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '700', lineHeight: 19 }}>
-                          {lang === 'en' ? tp.title_en : tp.title_bn}
-                        </Text>
-                      </View>
-                      {vidCount > 0 ? (
-                        <View style={[s.vidBadge, { backgroundColor: theme.successBg }]}>
-                          <Text style={{ color: theme.success, fontSize: 11, fontWeight: '800' }}>
-                            ▶ {bnNum(vidCount, lang)} {tr(lang, 'ক্লাস', 'Class')}
-                          </Text>
-                        </View>
-                      ) : (
-                        <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                          {tr(lang, 'সিলেবাস', 'Topic')}
-                        </Text>
-                      )}
-                    </Pressable>
-                  );
-                })}
+                      {ch.topics.map((tp) => {
+                        const vidCount = videoCountByNode.get(tp.node_id) || 0;
+                        const isDone = doneNodes.includes(tp.node_id);
+                        const isSaved = savedNodes.includes(tp.node_id);
+                        return (
+                          <PressScale
+                            key={tp.node_id}
+                            onPress={() => void openTopic(tp)}
+                            style={[
+                              s.topicRow,
+                              {
+                                backgroundColor: isDone ? theme.successBg : theme.cardAlt,
+                                borderColor: isDone ? theme.success : theme.border,
+                              },
+                            ]}
+                          >
+                            {isDone ? (
+                              <CheckCircle2 size={18} color={theme.success} />
+                            ) : (
+                              <PlayCircle size={18} color={vidCount > 0 ? theme.primary : theme.textMuted} />
+                            )}
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '700', lineHeight: 19 }}>
+                                {lang === 'en' ? tp.title_en : tp.title_bn}
+                              </Text>
+                            </View>
+                            {isSaved && <Bookmark size={14} color={theme.warning} fill={theme.warning} />}
+                            {vidCount > 0 ? (
+                              <View style={[s.vidBadge, { backgroundColor: theme.primarySoft }]}>
+                                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>
+                                  ▶ {bnNum(vidCount, lang)} {tr(lang, 'ক্লাস', 'Class')}
+                                </Text>
+                              </View>
+                            ) : (
+                              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                                {tr(lang, 'সিলেবাস', 'Topic')}
+                              </Text>
+                            )}
+                          </PressScale>
+                        );
+                      })}
+                    </View>
+                  ))}
               </View>
-            ))}
-          </View>
-        ))
+            </Reveal>
+          );
+        })
       )}
 
-      {/* Video Classroom Modal */}
+      {/* ────────────── CINEMATIC SMART VIDEO CLASSROOM MODAL ────────────── */}
       <Modal
         visible={Boolean(activeTopic)}
         animationType="slide"
@@ -582,14 +784,20 @@ export function AcademyScreen({
         <View
           style={{
             flex: 1,
-            backgroundColor: '#0F172A',
+            backgroundColor: '#070B19',
             paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 6 : 38,
           }}
         >
+          {/* Classroom Top Bar */}
           <View style={s.modalTop}>
-            <Text style={s.modalHead} numberOfLines={1}>
-              {lang === 'en' ? activeTopic?.title_en : activeTopic?.title_bn}
-            </Text>
+            <View style={{ flex: 1, marginRight: 10 }}>
+              <Text style={{ color: '#38BDF8', fontSize: 11, fontWeight: '800' }}>
+                {activeExamObj ? (lang === 'en' ? activeExamObj.name_en : activeExamObj.name_bn) : 'JobMama Classroom'}
+              </Text>
+              <Text style={s.modalHead} numberOfLines={1}>
+                {lang === 'en' ? activeTopic?.title_en : activeTopic?.title_bn}
+              </Text>
+            </View>
             <Pressable
               onPress={() => {
                 setActiveTopic(null);
@@ -598,21 +806,22 @@ export function AcademyScreen({
               style={s.closeBtn}
             >
               <X size={16} color="#FFFFFF" />
-              <Text style={s.closeBtnText}>{tr(lang, 'বন্ধ', 'Close')}</Text>
+              <Text style={s.closeBtnText}>{tr(lang, 'ফিরে যান', 'Back')}</Text>
             </Pressable>
           </View>
 
-          {/* Origin-safe YouTube Player */}
-          <View style={{ height: 235, backgroundColor: '#000', justifyContent: 'center' }}>
+          {/* 16:9 YouTube JS API Video Stage */}
+          <View style={{ height: 232, backgroundColor: '#000', justifyContent: 'center' }}>
             {loadingLesson || playbackBusy ? (
               <View style={{ alignItems: 'center', gap: 10 }}>
                 <ActivityIndicator color="#38BDF8" size="large" />
                 <Text style={{ color: '#CBD5E1', fontSize: 12 }}>
-                  {tr(lang, 'ভিডিও ক্লাস লোড হচ্ছে…', 'Loading video class…')}
+                  {tr(lang, 'এইচডি ভিডিও ক্লাস প্রস্তুত হচ্ছে…', 'Preparing HD video class…')}
                 </Text>
               </View>
             ) : activeVideoId ? (
               <WebView
+                ref={playerWebRef}
                 key={activeVideoId}
                 originWhitelist={['*']}
                 source={{
@@ -632,75 +841,219 @@ export function AcademyScreen({
                   {playbackErr ||
                     tr(
                       lang,
-                      'এই টপিকের ভিডিও ক্লাস এখনো যুক্ত হয়নি। নিচে প্র্যাকটিস কুইজ দিন।',
-                      'No video class attached yet. Try topic practice below.'
+                      'এই টপিকের ভিডিও ক্লাস এখনো যুক্ত হয়নি। নিচে প্র্যাকটিস কুইজ বা AI মেন্টর ব্যবহার করুন।',
+                      'No video class attached yet. Try topic practice or AI Mentor below.'
                     )}
                 </Text>
               </View>
             )}
           </View>
 
-          <ScrollView contentContainerStyle={{ padding: 14, gap: 10, paddingBottom: 36 }}>
-            {playingMaterial && (
-              <View style={s.nowPlaying}>
-                <Text style={s.nowTitle}>{playingMaterial.title}</Text>
-                {playingMaterial.channel ? (
-                  <Text style={s.nowChannel}>{playingMaterial.channel}</Text>
-                ) : null}
+          {/* Smart Player Controls Bar (-10s, Play/Pause, +10s, Prev/Next, Mute, Speed) */}
+          {Boolean(activeVideoId) && (
+            <View style={s.controlDeck}>
+              <View style={s.transportRow}>
+                <PressScale onPress={() => stepLesson(-1)} style={s.ctrlBtn}>
+                  <SkipBack size={16} color="#E2E8F0" />
+                </PressScale>
+                <PressScale onPress={() => execPlayerJs('window.__jmSeekBy && window.__jmSeekBy(-10)')} style={s.ctrlBtnWide}>
+                  <Rewind size={15} color="#38BDF8" />
+                  <Text style={s.ctrlBtnLabel}>-10s</Text>
+                </PressScale>
+                <PressScale onPress={() => execPlayerJs('window.__jmTogglePlay && window.__jmTogglePlay()')} style={s.ctrlPlayBtn}>
+                  <Play size={16} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                    {tr(lang, 'প্লে / পজ', 'Play/Pause')}
+                  </Text>
+                </PressScale>
+                <PressScale onPress={() => execPlayerJs('window.__jmSeekBy && window.__jmSeekBy(10)')} style={s.ctrlBtnWide}>
+                  <Text style={s.ctrlBtnLabel}>+10s</Text>
+                  <FastForward size={15} color="#38BDF8" />
+                </PressScale>
+                <PressScale onPress={() => stepLesson(1)} style={s.ctrlBtn}>
+                  <SkipForward size={16} color="#E2E8F0" />
+                </PressScale>
+                <PressScale onPress={() => execPlayerJs('window.__jmToggleMute && window.__jmToggleMute()')} style={s.ctrlBtn}>
+                  <Volume2 size={16} color="#E2E8F0" />
+                </PressScale>
+              </View>
+
+              {/* Playback Speed Pills: 0.75x .. 2x */}
+              <View style={s.speedRow}>
+                <Text style={{ color: '#94A3B8', fontSize: 11.5, fontWeight: '700' }}>
+                  ⚡ {tr(lang, 'স্পিড:', 'Speed:')}
+                </Text>
+                {SPEEDS.map((sp) => {
+                  const on = playbackSpeed === sp;
+                  return (
+                    <Pressable
+                      key={sp}
+                      onPress={() => {
+                        setPlaybackSpeed(sp);
+                        execPlayerJs(`window.__jmSetRate && window.__jmSetRate(${sp})`);
+                      }}
+                      style={[s.speedPill, on && s.speedPillOn]}
+                    >
+                      <Text style={{ color: on ? '#0F172A' : '#CBD5E1', fontSize: 11.5, fontWeight: '800' }}>
+                        {sp}x
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          <ScrollView contentContainerStyle={{ padding: 14, gap: 11, paddingBottom: 38 }}>
+            {/* Quick Study Action Grid: Mark Done, Bookmark, Notes, External YT */}
+            {activeTopic && (
+              <View style={s.actionStrip}>
+                <PressScale
+                  onPress={() => void toggleDone(activeTopic.node_id)}
+                  style={[
+                    s.actionChip,
+                    doneNodes.includes(activeTopic.node_id) && { backgroundColor: '#064E3B', borderColor: '#10B981' },
+                  ]}
+                >
+                  <CheckCircle2
+                    size={15}
+                    color={doneNodes.includes(activeTopic.node_id) ? '#34D399' : '#CBD5E1'}
+                  />
+                  <Text style={s.actionChipText}>
+                    {doneNodes.includes(activeTopic.node_id)
+                      ? tr(lang, 'সম্পন্ন ✓', 'Done ✓')
+                      : tr(lang, 'সম্পন্ন করুন', 'Mark Done')}
+                  </Text>
+                </PressScale>
+
+                <PressScale
+                  onPress={() => toggleSaved(activeTopic.node_id)}
+                  style={[
+                    s.actionChip,
+                    savedNodes.includes(activeTopic.node_id) && { backgroundColor: '#451A03', borderColor: '#F59E0B' },
+                  ]}
+                >
+                  <Bookmark
+                    size={15}
+                    color={savedNodes.includes(activeTopic.node_id) ? '#FBBF24' : '#CBD5E1'}
+                  />
+                  <Text style={s.actionChipText}>
+                    {savedNodes.includes(activeTopic.node_id)
+                      ? tr(lang, 'সেভ করা', 'Saved')
+                      : tr(lang, 'সেভ ক্লাস', 'Save')}
+                  </Text>
+                </PressScale>
+
+                <PressScale
+                  onPress={() => setNotesOpen((v) => !v)}
+                  style={[s.actionChip, notesOpen && { backgroundColor: '#1E1B4B', borderColor: '#818CF8' }]}
+                >
+                  <FileText size={15} color="#A5B4FC" />
+                  <Text style={s.actionChipText}>{tr(lang, 'ক্লাস নোট', 'Notes')}</Text>
+                </PressScale>
+
                 {activeVideoId ? (
-                  <Pressable
-                    onPress={() =>
-                      void Linking.openURL(`https://www.youtube.com/watch?v=${activeVideoId}`)
-                    }
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}
+                  <PressScale
+                    onPress={() => void Linking.openURL(`https://www.youtube.com/watch?v=${activeVideoId}`)}
+                    style={s.actionChip}
                   >
-                    <ExternalLink size={14} color="#38BDF8" />
-                    <Text style={s.ytLink}>
-                      {tr(lang, 'YouTube অ্যাপে ফুলস্ক্রিন দেখুন', 'Open in YouTube App')}
-                    </Text>
-                  </Pressable>
+                    <ExternalLink size={15} color="#38BDF8" />
+                    <Text style={s.actionChipText}>YouTube</Text>
+                  </PressScale>
                 ) : null}
               </View>
             )}
 
-            {onStartPractice && activeTopic && (
-              <Pressable
-                onPress={() => {
-                  const tp = activeTopic;
-                  setActiveTopic(null);
-                  setActiveVideoId('');
-                  onStartPractice(examId, tp.node_id, tp.title_bn);
-                }}
-                style={s.modalPracticeBtn}
-              >
-                <Trophy size={16} color="#FFFFFF" />
-                <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13.5 }}>
-                  {tr(lang, 'এই টপিকের ওপর প্র্যাকটিস পরীক্ষা দিন', 'Practice MCQs on This Topic')}
+            {/* Inline Study Notepad */}
+            {notesOpen && activeTopic && (
+              <View style={s.noteBox}>
+                <Text style={{ color: '#A5B4FC', fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
+                  📝 {tr(lang, 'এই ক্লাসের গুরুত্বপূর্ণ নোট লিখে রাখুন (অটো-সেভ হয়)', 'Your personal study notes (auto-saved)')}
                 </Text>
-              </Pressable>
+                <TextInput
+                  multiline
+                  value={notesMap[activeTopic.node_id] || ''}
+                  onChangeText={(txt) => saveTopicNote(activeTopic.node_id, txt)}
+                  placeholder={tr(lang, 'সূত্র, শর্টকাট বা গুরুত্বপূর্ণ পয়েন্ট লিখুন…', 'Write key formulas or takeaways…')}
+                  placeholderTextColor="#64748B"
+                  style={s.noteInput}
+                />
+              </View>
             )}
 
+            {playingMaterial && (
+              <View style={s.nowPlaying}>
+                <Text style={s.nowTitle}>{playingMaterial.title}</Text>
+                {playingMaterial.channel ? <Text style={s.nowChannel}>{playingMaterial.channel}</Text> : null}
+              </View>
+            )}
+
+            {/* Practice Quiz & AI Mentor Dual Buttons */}
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              {onStartPractice && activeTopic && (
+                <PressScale
+                  onPress={() => {
+                    const tp = activeTopic;
+                    setActiveTopic(null);
+                    setActiveVideoId('');
+                    onStartPractice(examId, tp.node_id, tp.title_bn);
+                  }}
+                  style={[s.modalPracticeBtn, { flex: 1 }]}
+                >
+                  <Trophy size={16} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
+                    {tr(lang, 'টপিক এমসিকিউ দিন', 'Practice MCQs')}
+                  </Text>
+                </PressScale>
+              )}
+
+              {onAskMentor && activeTopic && (
+                <PressScale
+                  onPress={() => {
+                    const tp = activeTopic;
+                    setActiveTopic(null);
+                    setActiveVideoId('');
+                    onAskMentor(`${tp.title_bn} (${activeExamObj?.name_bn || ''}) সহজ উদাহরণ ও শর্টকাটসহ বুঝিয়ে দাও`);
+                  }}
+                  style={[s.modalPracticeBtn, { flex: 1, backgroundColor: '#0F766E' }]}
+                >
+                  <Sparkles size={16} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
+                    {tr(lang, 'AI মেন্টরকে বুঝুন', 'Ask AI Mentor')}
+                  </Text>
+                </PressScale>
+              )}
+            </View>
+
+            {/* All Episodes in Topic */}
             {videos.length > 0 && (
               <>
                 <Text style={s.epHead}>
-                  {tr(lang, `এই টপিকের সব ক্লাস (${bnNum(videos.length, lang)}টি)`, `Classes (${videos.length})`)}
+                  {tr(lang, `এই টপিকের সব ক্লাস (${bnNum(videos.length, lang)}টি)`, `Episodes (${videos.length})`)}
                 </Text>
                 {videos.map((v, i) => {
                   const isCurrent = playingMaterial?.id === v.id;
                   return (
-                    <Pressable
+                    <PressScale
                       key={v.id}
                       style={[s.epCard, isCurrent && s.epCardOn]}
                       onPress={() => void resolveAndPlay(v)}
                     >
-                      <Text style={s.epPart}>
-                        ▶ {tr(lang, `ক্লাস ${bnNum(i + 1, lang)}`, `Part ${i + 1}`)}
-                      </Text>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={s.epPart}>
+                          ▶ {tr(lang, `পর্ব ${bnNum(i + 1, lang)}`, `Part ${i + 1}`)}
+                        </Text>
+                        {isCurrent && (
+                          <Text style={{ color: '#34D399', fontSize: 11, fontWeight: '800' }}>
+                            {tr(lang, 'চলছে…', 'Playing')}
+                          </Text>
+                        )}
+                      </View>
                       <Text style={s.epTitle} numberOfLines={2}>
                         {v.title}
                       </Text>
                       {v.channel ? <Text style={s.epCh}>{v.channel}</Text> : null}
-                    </Pressable>
+                    </PressScale>
                   );
                 })}
               </>
@@ -714,64 +1067,74 @@ export function AcademyScreen({
 
 const s = StyleSheet.create({
   wrap: { padding: 14, paddingBottom: 32, gap: 11 },
-  heroBox: { backgroundColor: '#2E2A85', borderRadius: 20, padding: 16 },
-  heroTitle: { color: '#FFFFFF', fontSize: 19, fontWeight: '900' },
-  heroSub: { color: '#C7D2FE', fontSize: 12.5, marginTop: 5, lineHeight: 18 },
-  countPill: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 14 },
-  countPillText: { color: '#A5F3FC', fontSize: 11.5, fontWeight: '800' },
+  heroBox: { borderRadius: 24, padding: 18 },
+  liveTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 16,
+  },
+  liveTagText: { color: '#E0E7FF', fontSize: 11, fontWeight: '800' },
+  heroTitle: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
+  heroSub: { color: '#C7D2FE', fontSize: 12.5, marginTop: 4, lineHeight: 18 },
+  countPill: { backgroundColor: 'rgba(52,211,153,0.18)', paddingHorizontal: 11, paddingVertical: 5, borderRadius: 14 },
+  countPillText: { color: '#6EE7B7', fontSize: 12, fontWeight: '800' },
 
   pills: { gap: 8, paddingVertical: 2 },
   pill: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9 },
   subPill: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7 },
 
   searchWrap: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 12,
+    borderRadius: 15,
+    paddingHorizontal: 13,
   },
-  searchInput: { flex: 1, fontSize: 13.5, paddingVertical: 9 },
-  filterVidBtn: { borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 10 },
+  searchInput: { flex: 1, fontSize: 13.5, paddingVertical: 10 },
 
   practiceBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     borderWidth: 1,
-    borderRadius: 15,
+    borderRadius: 16,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 13,
   },
   emptyBox: { borderRadius: 18, borderWidth: 1, padding: 28, alignItems: 'center' },
 
-  subjectCard: { borderRadius: 18, borderWidth: 1, padding: 14 },
-  subjectHeading: { fontSize: 15.5, fontWeight: '900', marginBottom: 8 },
-  chapterBlock: { borderTopWidth: 1, paddingTop: 10, marginTop: 6, gap: 7 },
-  chapterHeading: { fontSize: 13.5, fontWeight: '800', marginBottom: 3 },
+  subjectCard: { borderRadius: 20, borderWidth: 1, padding: 14, marginBottom: 11 },
+  subjectHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  subjectIconBox: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  subjectHeading: { fontSize: 15.5, fontWeight: '900' },
+  chapterBlock: { borderTopWidth: 1, paddingTop: 10, marginTop: 10, gap: 7 },
+  chapterHeading: { fontSize: 13, fontWeight: '800', marginBottom: 2 },
   topicRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     borderWidth: 1,
-    borderRadius: 13,
+    borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  vidBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10 },
+  vidBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
 
   modalTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
-    paddingBottom: 12,
+    paddingBottom: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#1E293B',
   },
-  modalHead: { color: '#FFFFFF', fontSize: 15, fontWeight: '800', flex: 1, marginRight: 10 },
+  modalHead: { color: '#FFFFFF', fontSize: 15, fontWeight: '800', marginTop: 1 },
   closeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -783,27 +1146,102 @@ const s = StyleSheet.create({
   },
   closeBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 12 },
 
-  nowPlaying: { backgroundColor: '#1E293B', borderRadius: 14, padding: 13 },
+  controlDeck: {
+    backgroundColor: '#0F172A',
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  transportRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  ctrlBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: '#1E293B',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ctrlBtnWide: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 36,
+    paddingHorizontal: 10,
+    borderRadius: 11,
+    backgroundColor: '#1E293B',
+  },
+  ctrlBtnLabel: { color: '#38BDF8', fontSize: 12, fontWeight: '800' },
+  ctrlPlayBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: '#4F46E5',
+  },
+  speedRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  speedPill: {
+    flex: 1,
+    paddingVertical: 5,
+    borderRadius: 9,
+    backgroundColor: '#1E293B',
+    alignItems: 'center',
+  },
+  speedPillOn: { backgroundColor: '#38BDF8' },
+
+  actionStrip: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  actionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#131C2E',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  actionChipText: { color: '#E2E8F0', fontSize: 12, fontWeight: '700' },
+
+  noteBox: {
+    backgroundColor: '#131C2E',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#312E81',
+    padding: 12,
+  },
+  noteInput: {
+    minHeight: 74,
+    color: '#F8FAFC',
+    fontSize: 13.5,
+    textAlignVertical: 'top',
+  },
+
+  nowPlaying: { backgroundColor: '#131C2E', borderRadius: 14, padding: 13, borderWidth: 1, borderColor: '#1E293B' },
   nowTitle: { color: '#F8FAFC', fontSize: 14.5, fontWeight: '800', lineHeight: 21 },
   nowChannel: { color: '#94A3B8', fontSize: 12, marginTop: 3 },
-  ytLink: { color: '#38BDF8', fontSize: 12.5, fontWeight: '800' },
 
   modalPracticeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     backgroundColor: '#4F46E5',
     borderRadius: 13,
     paddingVertical: 12,
+    paddingHorizontal: 10,
   },
-  epHead: { color: '#CBD5E1', fontSize: 13, fontWeight: '800', marginTop: 6 },
+  epHead: { color: '#CBD5E1', fontSize: 13, fontWeight: '800', marginTop: 4 },
   epCard: {
-    backgroundColor: '#1E293B',
+    backgroundColor: '#131C2E',
     borderRadius: 13,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#334155',
+    borderColor: '#1E293B',
   },
   epCardOn: { borderColor: '#38BDF8', backgroundColor: '#0F2942' },
   epPart: { color: '#38BDF8', fontSize: 11.5, fontWeight: '800', marginBottom: 3 },
