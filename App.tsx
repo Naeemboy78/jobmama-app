@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   BackHandler,
+  FlatList,
   Image,
   Linking,
   Modal,
@@ -84,6 +86,18 @@ import {
   type VaultItem,
 } from './src/ExtrasScreens';
 import { DARK_THEME, LIGHT_THEME, tr, type Lang } from './src/theme';
+import { applyGlobalFont } from './src/fonts';
+import {
+  ActivePop,
+  AnimatedBar,
+  CountUp,
+  FloatingOrb,
+  GradientBox,
+  PressScale,
+  Reveal,
+  ShimmerSweep,
+  Skeleton,
+} from './src/motion';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -471,7 +485,19 @@ function JobMamaShell() {
   }, []);
 
   useEffect(() => {
-    if (token) void loadAllData(token);
+    if (!token) return;
+    void loadAllData(token);
+    // Auto-sync newly scraped jobs every 5 minutes & whenever app comes to foreground
+    const interval = setInterval(() => {
+      void loadAllData(token);
+    }, 5 * 60 * 1000);
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void loadAllData(token);
+    });
+    return () => {
+      clearInterval(interval);
+      appSub.remove();
+    };
   }, [token, loadAllData]);
 
   const handleAuthenticated = async (nextToken: string, nextUser: AuthUser, remember: boolean) => {
@@ -714,6 +740,12 @@ function JobMamaShell() {
     return { text: tr(lang, 'শর্ত যাচাই করুন', 'Check Circular'), bg: theme.chipBg, fg: theme.textMuted };
   };
 
+  const renderAnimated = (item: (typeof evaluatedJobs)[number], index: number) => (
+    <Reveal key={item.job.source_url} index={index} distance={18} duration={520}>
+      {renderJobCard(item)}
+    </Reveal>
+  );
+
   const renderJobCard = (item: (typeof evaluatedJobs)[number]) => {
     const { job, cat, days, match } = item;
     const saved = privateData.savedJobUrls.includes(job.source_url);
@@ -873,8 +905,8 @@ function JobMamaShell() {
         </View>
       </View>
 
-      {/* Main Content Viewport */}
-      <View style={{ flex: 1 }}>
+      {/* Main Content Viewport (cinematic cross-fade between screens) */}
+      <Reveal key={`${tab}-${subRoute ?? 'root'}`} style={{ flex: 1 }} distance={12} duration={420} scaleFrom={1}>
         {subRoute === 'রিলস' && (
           <ReelsScreen
             token={token}
@@ -1133,48 +1165,91 @@ function JobMamaShell() {
                 />
               }
             >
-              {/* Status & Greeting Strip */}
-              <View style={styles.headStrip}>
-                <View style={[styles.verifiedBadge, { backgroundColor: theme.primarySoft }]}>
-                  <ShieldCheck size={13} color={theme.primary} />
-                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>
+              {/* Cinematic Home Hero Stage */}
+              <Reveal delay={0} distance={20}>
+                <GradientBox
+                  colors={['#0B1030', '#1E1B4B', '#312E81']}
+                  style={{ borderRadius: 24, padding: 18, marginBottom: 14 }}
+                >
+                  <FloatingOrb size={180} color="#6366F1" top={-60} right={-40} opacity={0.32} />
+                  <FloatingOrb size={150} color="#22D3EE" bottom={-50} left={-40} opacity={0.18} period={8500} />
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: 'rgba(255,255,255,0.12)',
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 20,
+                      }}
+                    >
+                      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: '#34D399' }} />
+                      <Text style={{ color: '#A5F3FC', fontSize: 11, fontWeight: '800' }}>
+                        {tr(lang, 'অটো জব স্ক্র্যাপিং লাইভ', 'Auto Job Scraping Live')}
+                      </Text>
+                    </View>
+                    <Text style={{ color: '#C7D2FE', fontSize: 12, fontWeight: '700' }}>
+                      {bnNum(jobs.length, lang)}
+                      {tr(lang, 'টি যাচাইকৃত চাকরি', ' verified jobs')}
+                    </Text>
+                  </View>
+
+                  <Text style={{ color: '#FFFFFF', fontSize: 21, fontWeight: '900', lineHeight: 29 }}>
                     {getGreeting(lang)}, {(user.name || 'বন্ধু').split(' ')[0]}!
                   </Text>
-                </View>
-                <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>
-                  {bnNum(jobs.length, lang)}
-                  {tr(lang, 'টি যাচাইকৃত চাকরি', ' verified jobs')}
-                </Text>
-              </View>
-
-              {/* Smart Search Pill */}
-              <View style={[styles.searchPill, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                <Search size={18} color={theme.textMuted} />
-                <TextInput
-                  value={heroSearch}
-                  onChangeText={setHeroSearch}
-                  onSubmitEditing={() => {
-                    setSearchQuery(heroSearch.trim());
-                    setJobViewMode('all');
-                    setTab('চাকরি');
-                  }}
-                  placeholder={tr(lang, 'পদ, ব্যাংক বা প্রতিষ্ঠান খুঁজুন…', 'Search post, bank or organization…')}
-                  placeholderTextColor={theme.textMuted}
-                  style={[styles.searchPillInput, { color: theme.text }]}
-                />
-                <Pressable
-                  onPress={() => {
-                    setSearchQuery(heroSearch.trim());
-                    setJobViewMode('all');
-                    setTab('চাকরি');
-                  }}
-                  style={[styles.searchGoBtn, { backgroundColor: theme.primary }]}
-                >
-                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
-                    {tr(lang, 'খুঁজুন', 'Search')}
+                  <Text style={{ color: '#C7D2FE', fontSize: 12.5, marginTop: 3, marginBottom: 14, lineHeight: 18 }}>
+                    {tr(
+                      lang,
+                      'প্রতি ৩০ মিনিটে সরকারি ও ব্যাংকের নতুন সার্কুলার স্বয়ংক্রিয়ভাবে যুক্ত ও ম্যাচিং হচ্ছে।',
+                      'New Govt, Bank & Private circulars are auto-collected and matched every 30 minutes.'
+                    )}
                   </Text>
-                </Pressable>
-              </View>
+
+                  {/* Embedded Glass Search Bar */}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      borderRadius: 16,
+                      backgroundColor: '#FFFFFF',
+                      paddingLeft: 13,
+                      paddingRight: 6,
+                      paddingVertical: 5,
+                    }}
+                  >
+                    <Search size={18} color="#64748B" />
+                    <TextInput
+                      value={heroSearch}
+                      onChangeText={setHeroSearch}
+                      onSubmitEditing={() => {
+                        setSearchQuery(heroSearch.trim());
+                        setJobViewMode('all');
+                        setTab('চাকরি');
+                      }}
+                      placeholder={tr(lang, 'পদ, ব্যাংক বা প্রতিষ্ঠান খুঁজুন…', 'Search post, bank or organization…')}
+                      placeholderTextColor="#94A3B8"
+                      style={[styles.searchPillInput, { color: '#0F172A' }]}
+                    />
+                    <PressScale
+                      onPress={() => {
+                        setSearchQuery(heroSearch.trim());
+                        setJobViewMode('all');
+                        setTab('চাকরি');
+                      }}
+                      style={[styles.searchGoBtn, { backgroundColor: '#3730A3', overflow: 'hidden' }]}
+                    >
+                      <ShimmerSweep width={120} />
+                      <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
+                        {tr(lang, 'খুঁজুন', 'Search')}
+                      </Text>
+                    </PressScale>
+                  </View>
+                </GradientBox>
+              </Reveal>
 
               {/* Horizontal Quick Feature Chips (All Website Tools) */}
               <ScrollView
@@ -1211,6 +1286,7 @@ function JobMamaShell() {
               </ScrollView>
 
               {/* 2x2 KPI Stat Grid */}
+              <Reveal delay={120}>
               <View style={styles.kpiGrid}>
                 <Pressable
                   onPress={() => openPage('চাকরি', null, 'all')}
@@ -1218,7 +1294,7 @@ function JobMamaShell() {
                 >
                   <View>
                     <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'খোলা চাকরি', 'Open Jobs')}</Text>
-                    <Text style={[styles.kpiVal, { color: theme.text }]}>{bnNum(jobs.length, lang)}</Text>
+                    <CountUp value={jobs.length} format={(n) => bnNum(n, lang)} style={[styles.kpiVal, { color: theme.text }]} />
                   </View>
                   <View style={[styles.kpiIconBox, { backgroundColor: theme.primarySoft }]}>
                     <Target size={18} color={theme.primary} />
@@ -1231,7 +1307,7 @@ function JobMamaShell() {
                 >
                   <View>
                     <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আজ প্রকাশিত', 'Today')}</Text>
-                    <Text style={[styles.kpiVal, { color: theme.text }]}>{bnNum(todayPublishedCount, lang)}</Text>
+                    <CountUp value={todayPublishedCount} format={(n) => bnNum(n, lang)} style={[styles.kpiVal, { color: theme.text }]} />
                   </View>
                   <View style={[styles.kpiIconBox, { backgroundColor: theme.warningBg }]}>
                     <Flame size={18} color={theme.warning} />
@@ -1259,13 +1335,14 @@ function JobMamaShell() {
                 >
                   <View>
                     <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{tr(lang, 'আসন্ন ডেডলাইন', 'Due Soon')}</Text>
-                    <Text style={[styles.kpiVal, { color: theme.text }]}>{bnNum(dueSoonJobs.length, lang)}</Text>
+                    <CountUp value={dueSoonJobs.length} format={(n) => bnNum(n, lang)} style={[styles.kpiVal, { color: theme.text }]} />
                   </View>
                   <View style={[styles.kpiIconBox, { backgroundColor: theme.successBg }]}>
                     <CalendarCheck size={18} color={theme.success} />
                   </View>
                 </Pressable>
               </View>
+              </Reveal>
 
               {/* Profile Readiness Bar */}
               {profileCompletion < 100 && (
@@ -1278,9 +1355,7 @@ function JobMamaShell() {
                         `Profile ${profileCompletion}% complete`
                       )}
                     </Text>
-                    <View style={[styles.progTrack, { backgroundColor: theme.chipBg }]}>
-                      <View style={[styles.progFill, { width: `${profileCompletion}%`, backgroundColor: theme.primary }]} />
-                    </View>
+                    <AnimatedBar percent={profileCompletion} color={theme.primary} track={theme.chipBg} />
                   </View>
                   <Pressable
                     onPress={() => setSubRoute('প্রোফাইল')}
@@ -1354,11 +1429,15 @@ function JobMamaShell() {
               )}
 
               {jobsLoading && jobs.length === 0 ? (
-                <ActivityIndicator size="large" color={theme.primary} style={{ marginVertical: 30 }} />
+                <>
+                  <Skeleton color={theme.chipBg} />
+                  <Skeleton color={theme.chipBg} />
+                  <Skeleton color={theme.chipBg} />
+                </>
               ) : homeFeedTab === 'matches' ? (
-                (matchedJobs.length > 0 ? matchedJobs : evaluatedJobs).slice(0, 12).map(renderJobCard)
+                (matchedJobs.length > 0 ? matchedJobs : evaluatedJobs).slice(0, 12).map(renderAnimated)
               ) : (
-                dueSoonJobs.slice(0, 12).map(renderJobCard)
+                dueSoonJobs.slice(0, 12).map(renderAnimated)
               )}
             </ScrollView>
 
@@ -1460,8 +1539,16 @@ function JobMamaShell() {
               </ScrollView>
             </View>
 
-            <ScrollView
+            <FlatList
+              data={filteredJobs.slice(0, 200)}
+              keyExtractor={(it) => it.job.source_url}
+              renderItem={({ item, index }) => renderAnimated(item, index % 4)}
               contentContainerStyle={styles.scrollContent}
+              initialNumToRender={7}
+              maxToRenderPerBatch={8}
+              windowSize={7}
+              removeClippedSubviews
+              showsVerticalScrollIndicator={false}
               refreshControl={
                 <RefreshControl
                   refreshing={refreshing}
@@ -1471,7 +1558,8 @@ function JobMamaShell() {
                   }}
                 />
               }
-            >
+              ListHeaderComponent={
+              <View>
               <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700', marginBottom: 10 }}>
                 {bnNum(filteredJobs.length, lang)} {tr(lang, 'টি সার্কুলার পাওয়া গেছে', 'circulars found')}
               </Text>
@@ -1483,9 +1571,11 @@ function JobMamaShell() {
                   </Text>
                 </View>
               ) : (
-                filteredJobs.slice(0, 100).map(renderJobCard)
+                null
               )}
-            </ScrollView>
+              </View>
+              }
+            />
           </View>
         )}
 
@@ -1522,7 +1612,7 @@ function JobMamaShell() {
 
         {/* ───────────── TAB 6: NEWSPAPER LIBRARY ───────────── */}
         {!subRoute && tab === 'পত্রিকা' && <NewspapersScreen token={token} theme={theme} lang={lang} />}
-      </View>
+      </Reveal>
 
       {/* Screen-Friendly Safe Bottom 5-Tab Bar */}
       <View
@@ -1557,7 +1647,9 @@ function JobMamaShell() {
               style={styles.tabBtn}
             >
               <View style={[styles.tabPill, active && { backgroundColor: theme.primarySoft }]}>
-                <IconComp size={19} color={active ? theme.primary : theme.textMuted} />
+                <ActivePop active={active}>
+                  <IconComp size={19} color={active ? theme.primary : theme.textMuted} />
+                </ActivePop>
               </View>
               <Text
                 style={{
@@ -1915,6 +2007,8 @@ function JobMamaShell() {
     </View>
   );
 }
+
+applyGlobalFont();
 
 export default function App() {
   return (
