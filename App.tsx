@@ -95,6 +95,7 @@ import {
 } from './src/ExtrasScreens';
 import { DARK_THEME, LIGHT_THEME, tr, type Lang } from './src/theme';
 import { applyGlobalFont } from './src/fonts';
+import { KeyboardSafeScroll, useKeyboardHeight } from './src/keyboardSafe';
 import {
   ActivePop,
   AnimatedBar,
@@ -257,8 +258,43 @@ function daysUntil(iso?: string | null): number | null {
   return Math.ceil(ms / 86400000);
 }
 
+/**
+ * Canonical Organization Key so each department/organization produces STRICTLY ONE
+ * Main Consolidated Circular card (e.g. "প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ" = 1 card, never 3–4 duplicates),
+ * while preserving every individual post inside that 1 main circular.
+ */
+function canonicalOrgKey(rawOrg?: string | null): string {
+  const s = String(rawOrg || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/য়/g, 'য়')
+    .replace(/ড়/g, 'ড়')
+    .replace(/ঢ়/g, 'ঢ়')
+    .replace(/প্রানি/g, 'প্রাণি')
+    .replace(/মন্ত্রনালয়/g, 'মন্ত্রণালয়')
+    .replace(/অধিদফতর/g, 'অধিদপ্তর')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[.,;:'"“”‘’\-–—_/\\|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!s) return 'org:unknown';
+  if (/প্রাণিসম্পদ|livestock|\bdls\b/.test(s)) return 'org:প্রাণিসম্পদ-অধিদপ্তর';
+  if (/ডাক বিভাগ|post office|পোস্টমাস্টার/.test(s)) return 'org:বাংলাদেশ-ডাক-বিভাগ';
+  if (/পরিসংখ্যান ব্যুরো|bureau of statistics|\bbbs\b/.test(s)) return 'org:বাংলাদেশ-পরিসংখ্যান-ব্যুরো';
+  if (/কাস্টমস গোয়েন্দা|customs intelligence/.test(s)) return 'org:কাস্টমস-গোয়েন্দা-ও-তদন্ত-অধিদপ্তর';
+  if (/রেলওয়ে|railway/.test(s)) return 'org:বাংলাদেশ-রেলওয়ে';
+  if (/কৃষি সম্প্রসারণ|agricultural extension|\bdae\b/.test(s)) return 'org:কৃষি-সম্প্রসারণ-অধিদপ্তর';
+  if (/স্বাস্থ্য অধিদপ্তর|health services|\bdghs\b/.test(s)) return 'org:স্বাস্থ্য-অধিদপ্তর';
+  if (/প্রাথমিক শিক্ষা অধিদপ্তর|primary education|\bdpe\b/.test(s)) return 'org:প্রাথমিক-শিক্ষা-অধিদপ্তর';
+
+  const compact = s.replace(/\s+/g, '').replace(/ণ/g, 'ন');
+  return `org:${compact}`;
+}
+
 function JobMamaShell() {
   const insets = useSafeAreaInsets();
+  const kbHeight = useKeyboardHeight();
   const topPad = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 4 : 6);
   const botPad = Math.max(insets.bottom, Platform.OS === 'android' ? 10 : 4);
 
@@ -884,7 +920,7 @@ function JobMamaShell() {
     searchQuery,
   ]);
 
-  // Consolidated Full Circular Grouping (e.g. "প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ")
+  // Strictly ONE Consolidated Main Circular per Organization (e.g. "প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ")
   const buildCircularGroups = useCallback(
     (list: typeof evaluatedJobs) => {
       const map = new Map<
@@ -895,6 +931,7 @@ function JobMamaShell() {
           headline: string;
           cat: string;
           circularUrl: string;
+          circularUrls: string[];
           deadline: string | null;
           minDays: number | null;
           publishedAt: string | null;
@@ -902,6 +939,7 @@ function JobMamaShell() {
           potentialCount: number;
           totalVacancies: number;
           isVerified: boolean;
+          seenPostKeys: Set<string>;
           items: typeof evaluatedJobs;
         }
       >();
@@ -909,23 +947,23 @@ function JobMamaShell() {
       for (const entry of list) {
         const { job, cat, days, match } = entry;
         const orgName = (job.organization || job.org || tr(lang, 'সরকারি ও বেসরকারি সংস্থা', 'Organization')).trim();
-        const rawKey =
-          (job.parent_circular_url && job.parent_circular_url.trim()) ||
-          (job.circular_url && job.circular_url.trim()) ||
-          `${orgName.toLowerCase()}|${(job.deadline || job.published_at || '').slice(0, 10)}`;
-        const key = rawKey || job.source_url;
+        const key = canonicalOrgKey(orgName);
 
         let grp = map.get(key);
         if (!grp) {
-          const bnHeadline = orgName.endsWith('র') || orgName.endsWith('ত') || orgName.endsWith('দ') || orgName.endsWith('ন') || orgName.endsWith('ল') || orgName.endsWith('গ') || orgName.endsWith('ক') || orgName.endsWith('প') || orgName.endsWith('ম') || orgName.endsWith('ব')
-            ? `${orgName}ে নিয়োগ বিজ্ঞপ্তি প্রকাশ`
-            : `${orgName}-এ নিয়োগ বিজ্ঞপ্তি প্রকাশ`;
+          const cleanDisplayOrg = orgName.replace(/\s+/g, ' ').trim();
+          const lastCh = cleanDisplayOrg.slice(-1);
+          const bnHeadline =
+            ['র', 'ত', 'দ', 'ন', 'ল', 'গ', 'ক', 'প', 'ম', 'ব', 'ষ', 'স', 'শ'].includes(lastCh)
+              ? `${cleanDisplayOrg}ে নিয়োগ বিজ্ঞপ্তি প্রকাশ`
+              : `${cleanDisplayOrg}-এ নিয়োগ বিজ্ঞপ্তি প্রকাশ`;
           grp = {
             key,
-            orgName,
-            headline: lang === 'en' ? `${orgName} — Official Recruitment Circular` : bnHeadline,
+            orgName: cleanDisplayOrg,
+            headline: lang === 'en' ? `${cleanDisplayOrg} — Main Recruitment Circular` : bnHeadline,
             cat,
             circularUrl: job.parent_circular_url || job.circular_url || job.source_url,
+            circularUrls: [],
             deadline: job.deadline || null,
             minDays: days,
             publishedAt: job.published_at || null,
@@ -933,17 +971,35 @@ function JobMamaShell() {
             potentialCount: 0,
             totalVacancies: 0,
             isVerified: false,
+            seenPostKeys: new Set<string>(),
             items: [],
           };
           map.set(key, grp);
         }
+
+        const docCandidate = (job.parent_circular_url || job.circular_url || '').trim();
+        if (docCandidate && !grp.circularUrls.includes(docCandidate)) {
+          grp.circularUrls.push(docCandidate);
+          if (docCandidate.toLowerCase().endsWith('.pdf') && !grp.circularUrl.toLowerCase().endsWith('.pdf')) {
+            grp.circularUrl = docCandidate;
+          }
+        }
+
+        const postSignature = `${job.title.trim().toLowerCase()}|${(job.deadline || '').slice(0, 10)}|${job.job_grade ?? ''}`;
+        if (grp.seenPostKeys.has(postSignature)) continue;
+        grp.seenPostKeys.add(postSignature);
+
         grp.items.push(entry);
         if (match.status === 'eligible') grp.eligibleCount += 1;
         if (match.status === 'potential') grp.potentialCount += 1;
-        const vacNum = Number(String(job.vacancies || '').replace(/[^\d]/g, ''));
+        const vacNum = Number(
+          String(job.vacancies || '')
+            .replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 2534))
+            .replace(/[^\d]/g, '')
+        );
         if (Number.isFinite(vacNum) && vacNum > 0) grp.totalVacancies += vacNum;
         if (job.verification_status === 'VERIFIED' || job.verified) grp.isVerified = true;
-        if (days !== null && (grp.minDays === null || days < grp.minDays)) {
+        if (days !== null && days >= 0 && (grp.minDays === null || grp.minDays < 0 || days < grp.minDays)) {
           grp.minDays = days;
           grp.deadline = job.deadline || grp.deadline;
         }
@@ -1008,13 +1064,7 @@ function JobMamaShell() {
 
         const freshPosts = activeEligible.filter((x) => !seen.has(`post:${x.job.source_url}`));
         const allowedGroupKeys = new Set(
-          activeEligible.map(
-            (x) =>
-              (x.job.parent_circular_url && x.job.parent_circular_url.trim()) ||
-              (x.job.circular_url && x.job.circular_url.trim()) ||
-              `${(x.job.organization || x.job.org || '').trim().toLowerCase()}|${(x.job.deadline || x.job.published_at || '').slice(0, 10)}` ||
-              x.job.source_url
-          )
+          activeEligible.map((x) => canonicalOrgKey(x.job.organization || x.job.org || ''))
         );
         const eligibleGroups = allCircularGroups.filter(
           (g) => g.eligibleCount > 0 && allowedGroupKeys.has(g.key) && !seen.has(`circ:${g.key}`)
@@ -1269,18 +1319,19 @@ function JobMamaShell() {
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 5 }}>
                 <View style={[styles.pillMini, { backgroundColor: theme.primarySoft }]}>
                   <Text style={{ color: theme.primary, fontSize: 10.5, fontWeight: '800' }}>
-                    {tr(lang, 'সামগ্রিক বিজ্ঞপ্তি', 'Full Circular')} · {catLabel(grp.cat)}
+                    মূল সার্কুলার · {catLabel(grp.cat)}
                   </Text>
                 </View>
                 <View style={[styles.pillMini, { backgroundColor: theme.violetBg }]}>
                   <Text style={{ color: theme.violet, fontSize: 10.5, fontWeight: '900' }}>
-                    {bnNum(grp.items.length, lang)} {tr(lang, 'টি ক্যাটাগরির পদ', 'Post Types')}
+                    মোট {bnNum(grp.items.length, lang)}টি আলাদা পদ
+                    {grp.totalVacancies > 0 ? ` (${bnNum(grp.totalVacancies, lang)}টি শূন্যপদ)` : ''}
                   </Text>
                 </View>
                 {grp.eligibleCount > 0 && (
                   <View style={[styles.pillMini, { backgroundColor: theme.successBg }]}>
                     <Text style={{ color: theme.success, fontSize: 10.5, fontWeight: '900' }}>
-                      ✓ {bnNum(grp.eligibleCount, lang)} {tr(lang, 'পদে যোগ্য', 'Matched')}
+                      ✓ {bnNum(grp.eligibleCount, lang)}টি পদে যোগ্য
                     </Text>
                   </View>
                 )}
@@ -1289,13 +1340,21 @@ function JobMamaShell() {
               <Text style={[styles.jobTitle, { color: theme.text }]} numberOfLines={2}>
                 {grp.headline}
               </Text>
-              <Text style={[styles.jobOrg, { color: theme.textMuted }]} numberOfLines={2}>
-                {grp.items
-                  .slice(0, 3)
-                  .map((x) => x.job.title)
-                  .join(' • ')}
-                {grp.items.length > 3 ? ` +${bnNum(grp.items.length - 3, lang)}` : ''}
-              </Text>
+
+              {/* Individual Posts Summary inside the 1 Main Circular Card */}
+              <View style={{ marginTop: 6, gap: 3 }}>
+                {grp.items.slice(0, 4).map((x, pIdx) => (
+                  <Text key={x.job.source_url} style={{ color: theme.textSub, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+                    {bnNum(pIdx + 1, 'bn')}. {x.job.title}
+                    {x.job.vacancies ? ` (পদ: ${x.job.vacancies})` : ''}
+                  </Text>
+                ))}
+                {grp.items.length > 4 && (
+                  <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '800', marginTop: 1 }}>
+                    + আরও {bnNum(grp.items.length - 4, 'bn')}টি পদ এই মূল সার্কুলারের ভেতরে রয়েছে
+                  </Text>
+                )}
+              </View>
             </View>
             <ChevronRight size={19} color={theme.primary} style={{ marginTop: 6 }} />
           </View>
@@ -1622,7 +1681,7 @@ function JobMamaShell() {
 
         {/* Profile & Education Screen */}
         {subRoute === 'প্রোফাইল' && (
-          <ScrollView contentContainerStyle={styles.scrollContent}>
+          <KeyboardSafeScroll contentContainerStyle={styles.scrollContent}>
             <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
                 <View style={[styles.bigAvatar, { backgroundColor: theme.primary }]}>
@@ -1734,13 +1793,13 @@ function JobMamaShell() {
                 {tr(lang, 'অ্যাকাউন্ট থেকে লগআউট করুন', 'Sign Out')}
               </Text>
             </Pressable>
-          </ScrollView>
+          </KeyboardSafeScroll>
         )}
 
         {/* ───────────── TAB 1: EDITORIAL PROFESSIONAL HOME (ZERO AI GREETING FLUFF) ───────────── */}
         {!subRoute && tab === 'হোম' && (
           <View style={{ flex: 1 }}>
-            <ScrollView
+            <KeyboardSafeScroll
               contentContainerStyle={[styles.scrollContent, { paddingBottom: 28 }]}
               showsVerticalScrollIndicator={false}
               refreshControl={
@@ -2116,7 +2175,7 @@ function JobMamaShell() {
                   .slice(0, 14)
                   .map(renderAnimated)
               )}
-            </ScrollView>
+            </KeyboardSafeScroll>
           </View>
         )}
 
@@ -2422,7 +2481,8 @@ function JobMamaShell() {
         )}
       </Reveal>
 
-      {/* Spacious, Clean 5-Tab Bottom Navigation Bar */}
+      {/* Spacious, Clean 5-Tab Bottom Navigation Bar (Auto-hidden while typing so keyboard never cramps screen) */}
+      {kbHeight === 0 && (
       <View
         style={[
           styles.bottomBar,
@@ -2471,6 +2531,7 @@ function JobMamaShell() {
           );
         })}
       </View>
+      )}
 
       {/* Sleek Trimmed Bento Side Drawer (Only non-bottom-bar tools, visually polished) */}
       <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
@@ -2762,6 +2823,28 @@ function JobMamaShell() {
                     {tr(lang, 'সম্পূর্ণ মূল সার্কুলার / PDF বিজ্ঞপ্তি খুলুন', 'Open Complete Official Circular / PDF')}
                   </Text>
                 </PressScale>
+
+                {selectedCircularGroup.circularUrls.length > 1 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+                    {selectedCircularGroup.circularUrls.slice(0, 6).map((u, uIdx) => (
+                      <Pressable
+                        key={u}
+                        onPress={() => setCircularUrl(u)}
+                        style={{
+                          backgroundColor: 'rgba(255,255,255,0.16)',
+                          borderRadius: 10,
+                          paddingHorizontal: 11,
+                          paddingVertical: 6,
+                          marginRight: 7,
+                        }}
+                      >
+                        <Text style={{ color: '#E0F2FE', fontSize: 11.5, fontWeight: '800' }}>
+                          📄 বিজ্ঞপ্তি নথি {bnNum(uIdx + 1, 'bn')}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                )}
               </GradientBox>
 
               <Text style={[styles.secTitle, { color: theme.text, marginBottom: 10 }]}>
@@ -3044,7 +3127,16 @@ function JobMamaShell() {
       <Modal visible={filterSheetOpen} transparent animationType="slide" onRequestClose={() => setFilterSheetOpen(false)}>
         <View style={styles.sheetOverlay}>
           <Pressable style={{ flex: 1 }} onPress={() => setFilterSheetOpen(false)} />
-          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: botPad + 16, maxHeight: '88%' }]}>
+          <View
+            style={[
+              styles.sheetBox,
+              {
+                backgroundColor: theme.card,
+                paddingBottom: kbHeight > 0 ? kbHeight + 12 : botPad + 16,
+                maxHeight: '90%',
+              },
+            ]}
+          >
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
               <View>
                 <Text style={{ color: theme.text, fontSize: 17, fontWeight: '900' }}>বিস্তারিত চাকরি ফিল্টার</Text>
@@ -3060,7 +3152,7 @@ function JobMamaShell() {
               </Pressable>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingBottom: 10 }}>
+            <KeyboardSafeScroll showsVerticalScrollIndicator={false} extraOffset={24} contentContainerStyle={{ gap: 14, paddingBottom: 10 }}>
               {/* 1. Sort Order */}
               <View>
                 <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800', marginBottom: 7 }}>
@@ -3368,7 +3460,7 @@ function JobMamaShell() {
                   />
                 </View>
               </View>
-            </ScrollView>
+            </KeyboardSafeScroll>
 
             <View style={{ flexDirection: 'row', gap: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.border }}>
               <Pressable
@@ -3393,7 +3485,8 @@ function JobMamaShell() {
       {/* Add Education Sheet */}
       <Modal visible={eduModalOpen} transparent animationType="slide" onRequestClose={() => setEduModalOpen(false)}>
         <View style={styles.sheetOverlay}>
-          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: botPad + 16 }]}>
+          <Pressable style={{ flex: 1 }} onPress={() => setEduModalOpen(false)} />
+          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: kbHeight > 0 ? kbHeight + 14 : botPad + 16 }]}>
             <Text style={[styles.cardSubHead, { color: theme.text }]}>{tr(lang, 'নতুন শিক্ষাগত যোগ্যতা', 'Add Education')}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
               {GENERAL_EDUCATION_LEVELS.slice(0, 8).map((lv) => (

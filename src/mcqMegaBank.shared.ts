@@ -1945,14 +1945,20 @@ export function getMegaBankTotalCount(opts?: {
   examId?: string;
   subjectId?: MegaMcqSubjectId | 'all';
   topicId?: string;
+  topicIds?: string[];
   onlyPastYear?: boolean;
 }): number {
+  const topicSet = opts?.topicIds?.length ? new Set(opts.topicIds) : null;
   const staticPool = filterStaticPool(opts);
   const matchingParametric = PARAMETRIC_TOPICS.filter((tid) => {
     const meta = MEGA_SUBJECTS.flatMap((s) => s.topics).find((t) => t.id === tid);
     if (!meta) return false;
     if (opts?.subjectId && opts.subjectId !== 'all' && meta.subjectId !== opts.subjectId) return false;
-    if (opts?.topicId && opts.topicId !== 'all' && opts.topicId !== tid) return false;
+    if (topicSet) {
+      if (!topicSet.has(tid)) return false;
+    } else if (opts?.topicId && opts.topicId !== 'all' && opts.topicId !== tid) {
+      return false;
+    }
     if (opts?.examId && opts.examId !== 'all') {
       const subj = MEGA_SUBJECTS.find((s) => s.id === meta.subjectId);
       if (subj && !subj.exams.includes(opts.examId as MegaExamTag) && !subj.exams.includes('all')) return false;
@@ -1968,9 +1974,11 @@ function filterStaticPool(opts?: {
   examId?: string;
   subjectId?: MegaMcqSubjectId | 'all';
   topicId?: string;
+  topicIds?: string[];
   onlyPastYear?: boolean;
 }): MegaMcqItem[] {
   const all = getStaticMegaBank();
+  const topicSet = opts?.topicIds?.length ? new Set(opts.topicIds) : null;
   const allowedSubjects =
     opts?.examId && opts.examId !== 'all'
       ? new Set(
@@ -1981,7 +1989,11 @@ function filterStaticPool(opts?: {
   return all.filter((q) => {
     if (allowedSubjects && allowedSubjects.size > 0 && !allowedSubjects.has(q.subjectId)) return false;
     if (opts?.subjectId && opts.subjectId !== 'all' && q.subjectId !== opts.subjectId) return false;
-    if (opts?.topicId && opts.topicId !== 'all' && q.topicId !== opts.topicId) return false;
+    if (topicSet) {
+      if (!topicSet.has(q.topicId)) return false;
+    } else if (opts?.topicId && opts.topicId !== 'all' && q.topicId !== opts.topicId) {
+      return false;
+    }
     if (opts?.onlyPastYear && !q.isPastYear) return false;
     return true;
   });
@@ -1991,6 +2003,7 @@ export function sampleMegaMcqs(opts: {
   examId?: string;
   subjectId?: MegaMcqSubjectId | 'all';
   topicId?: string;
+  topicIds?: string[];
   onlyPastYear?: boolean;
   count: number;
   sessionSeed?: number;
@@ -1998,6 +2011,7 @@ export function sampleMegaMcqs(opts: {
   const count = Math.max(1, Math.min(200, opts.count || 20));
   const seed = opts.sessionSeed ?? Date.now();
   const rng = mulberry32(seed);
+  const topicSet = opts.topicIds?.length ? new Set(opts.topicIds) : null;
 
   const staticMatches = filterStaticPool(opts).slice();
   for (let i = staticMatches.length - 1; i > 0; i--) {
@@ -2009,7 +2023,11 @@ export function sampleMegaMcqs(opts: {
     const meta = MEGA_SUBJECTS.flatMap((s) => s.topics).find((t) => t.id === tid);
     if (!meta) return false;
     if (opts.subjectId && opts.subjectId !== 'all' && meta.subjectId !== opts.subjectId) return false;
-    if (opts.topicId && opts.topicId !== 'all' && opts.topicId !== tid) return false;
+    if (topicSet) {
+      if (!topicSet.has(tid)) return false;
+    } else if (opts.topicId && opts.topicId !== 'all' && opts.topicId !== tid) {
+      return false;
+    }
     return true;
   });
 

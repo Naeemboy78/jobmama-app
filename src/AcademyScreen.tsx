@@ -15,8 +15,12 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
 import {
+  ArrowLeft,
+  Award,
   Bookmark,
   BookOpen,
+  BriefcaseBusiness,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -28,25 +32,37 @@ import {
   Play,
   Rewind,
   Search,
+  ShieldCheck,
   SkipBack,
   SkipForward,
+  Sparkles,
+  Target,
   Trophy,
   X,
 } from 'lucide-react-native';
 import { apiFetch, bnNum } from './api';
+import { KeyboardSafeScroll } from './keyboardSafe';
 import { youtubeEmbedHtml } from './mediaHtml';
 import {
   AnimatedBar,
+  BlinkingDot,
   CountUp,
   FloatingOrb,
   GradientBox,
   PressScale,
   Reveal,
+  ShimmerSweep,
   Skeleton,
 } from './motion';
-import { tr, type AppTheme, type Lang } from './theme';
+import { type AppTheme, type Lang } from './theme';
 
-type Exam = { exam_id: string; name_bn: string; name_en: string; category: string };
+type Exam = {
+  exam_id: string;
+  name_bn: string;
+  name_en: string;
+  category: string;
+  description_bn?: string;
+};
 type Node = {
   node_id: string;
   parent_id: string | null;
@@ -84,7 +100,46 @@ type Material = {
 const DONE_STORE_KEY = 'jm-academy-done-v1';
 const SAVED_STORE_KEY = 'jm-academy-saved-v1';
 const NOTES_STORE_KEY = 'jm-academy-notes-v1';
+const LAST_EXAM_KEY = 'jm-academy-last-exam-v1';
 const SPEEDS = [1, 1.25, 1.5, 2, 0.75] as const;
+
+const FALLBACK_COURSES: Exam[] = [
+  { exam_id: 'exam_bcs', name_bn: 'বিসিএস প্রিলিমিনারি', name_en: 'BCS Preliminary', category: 'government' },
+  { exam_id: 'exam_bcs_written', name_bn: 'বিসিএস লিখিত', name_en: 'BCS Written', category: 'government' },
+  { exam_id: 'exam_bank', name_bn: 'ব্যাংক জব প্রস্তুতি', name_en: 'Bank Job', category: 'bank' },
+  { exam_id: 'exam_bangladesh_bank', name_bn: 'বাংলাদেশ ব্যাংক (AD / Officer)', name_en: 'Bangladesh Bank', category: 'bank' },
+  { exam_id: 'exam_combined_bank', name_bn: 'সমন্বিত ব্যাংক পরীক্ষা', name_en: 'Combined Bank', category: 'bank' },
+  { exam_id: 'exam_primary', name_bn: 'প্রাইমারি শিক্ষক নিয়োগ', name_en: 'Primary Teacher', category: 'teaching' },
+  { exam_id: 'exam_ntrca', name_bn: 'এনটিআরসিএ শিক্ষক নিবন্ধন', name_en: 'NTRCA', category: 'teaching' },
+  { exam_id: 'exam_bpsc', name_bn: 'বিপিএসসি নন-ক্যাডার', name_en: 'BPSC Non-Cadre', category: 'government' },
+  { exam_id: 'exam_ministry', name_bn: 'মন্ত্রণালয় ও অধিদপ্তর নিয়োগ', name_en: 'Ministry & Directorate', category: 'government' },
+  { exam_id: 'exam_railway', name_bn: 'বাংলাদেশ রেলওয়ে নিয়োগ', name_en: 'Bangladesh Railway', category: 'government' },
+  { exam_id: 'exam_police', name_bn: 'পুলিশ ও প্রতিরক্ষা নিয়োগ', name_en: 'Police & Defence', category: 'defence' },
+  { exam_id: 'exam_govt', name_bn: 'সরকারি চাকরি সাধারণ প্রস্তুতি', name_en: 'Govt Job Prep', category: 'government' },
+  { exam_id: 'exam_private', name_bn: 'বেসরকারি চাকরি প্রস্তুতি', name_en: 'Private Job Prep', category: 'private' },
+  { exam_id: 'exam_health_admission', name_bn: 'মেডিকেল ও নার্সিং ভর্তি', name_en: 'Medical & Nursing', category: 'admission' },
+  { exam_id: 'exam_university', name_bn: 'বিশ্ববিদ্যালয় ভর্তি প্রস্তুতি', name_en: 'University Admission', category: 'admission' },
+  { exam_id: 'exam_other', name_bn: 'অন্যান্য প্রতিযোগিতামূলক পরীক্ষা', name_en: 'Other Competitive Exams', category: 'other' },
+];
+
+function getCourseTheme(examId: string) {
+  if (examId.includes('bcs')) {
+    return { tag: 'ক্যাডার ও বিসিএস ট্র্যাক', accent: '#4F46E5', soft: 'rgba(79,70,229,0.13)', Icon: Award };
+  }
+  if (examId.includes('bank')) {
+    return { tag: 'ব্যাংকিং ক্যারিয়ার ট্র্যাক', accent: '#059669', soft: 'rgba(5,150,105,0.13)', Icon: Building2 };
+  }
+  if (examId.includes('primary') || examId.includes('ntrca')) {
+    return { tag: 'শিক্ষক নিয়োগ ট্র্যাক', accent: '#0284C7', soft: 'rgba(2,132,199,0.13)', Icon: BookOpen };
+  }
+  if (examId.includes('health') || examId.includes('university')) {
+    return { tag: 'ভর্তি প্রস্তুতি ট্র্যাক', accent: '#9333EA', soft: 'rgba(147,51,234,0.13)', Icon: GraduationCap };
+  }
+  if (examId.includes('police') || examId.includes('railway') || examId.includes('ministry') || examId.includes('bpsc')) {
+    return { tag: 'সরকারি অধিদপ্তর ট্র্যাক', accent: '#D97706', soft: 'rgba(217,119,6,0.13)', Icon: ShieldCheck };
+  }
+  return { tag: 'পূর্ণাঙ্গ চাকরি প্রস্তুতি', accent: '#2563EB', soft: 'rgba(37,99,235,0.13)', Icon: BriefcaseBusiness };
+}
 
 export function AcademyScreen({
   token,
@@ -100,9 +155,13 @@ export function AcademyScreen({
 }) {
   const playerWebRef = useRef<any>(null);
 
-  const [exams, setExams] = useState<Exam[]>([]);
+  // Stage 1: Course Selection Gateway ("আপনি কোন বিষয়ে প্রস্তুতি নিবেন?") -> Stage 2: Sequential Classroom
+  const [stage, setStage] = useState<'gateway' | 'classroom'>('gateway');
+  const [exams, setExams] = useState<Exam[]>(FALLBACK_COURSES);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [courseSearch, setCourseSearch] = useState('');
+  const [lastExamId, setLastExamId] = useState<string | null>(null);
   const [examId, setExamId] = useState('exam_bcs');
-  const [examSheetOpen, setExamSheetOpen] = useState(false);
 
   const [nodes, setNodes] = useState<Node[]>([]);
   const [tree, setTree] = useState<Node[]>([]);
@@ -112,7 +171,7 @@ export function AcademyScreen({
   const [search, setSearch] = useState('');
   const [onlySaved, setOnlySaved] = useState(false);
   const [expandedSubjectId, setExpandedSubjectId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
 
   const [doneNodes, setDoneNodes] = useState<string[]>([]);
   const [savedNodes, setSavedNodes] = useState<string[]>([]);
@@ -132,14 +191,16 @@ export function AcademyScreen({
   useEffect(() => {
     void (async () => {
       try {
-        const [dRaw, sRaw, nRaw] = await Promise.all([
+        const [dRaw, sRaw, nRaw, lastRaw] = await Promise.all([
           AsyncStorage.getItem(DONE_STORE_KEY),
           AsyncStorage.getItem(SAVED_STORE_KEY),
           AsyncStorage.getItem(NOTES_STORE_KEY),
+          AsyncStorage.getItem(LAST_EXAM_KEY),
         ]);
         if (dRaw) setDoneNodes(JSON.parse(dRaw));
         if (sRaw) setSavedNodes(JSON.parse(sRaw));
         if (nRaw) setNotesMap(JSON.parse(nRaw));
+        if (lastRaw) setLastExamId(lastRaw);
       } catch {
         /* ignore */
       }
@@ -148,20 +209,31 @@ export function AcademyScreen({
 
   useEffect(() => {
     void (async () => {
+      setCatalogLoading(true);
       try {
         const res = await apiFetch<{ exams?: Exam[] }>('/academy/catalog', token);
-        const list = Array.isArray(res.exams) ? res.exams : [];
-        setExams(list);
-        if (list.length > 0 && !list.some((e) => e.exam_id === 'exam_bcs')) {
-          setExamId(list[0].exam_id);
+        if (Array.isArray(res.exams) && res.exams.length > 0) {
+          setExams(res.exams);
         }
       } catch {
-        /* ignore */
+        /* keep fallback courses */
+      } finally {
+        setCatalogLoading(false);
       }
     })();
   }, [token]);
 
+  const enterCourse = useCallback((selectedId: string) => {
+    setExamId(selectedId);
+    setLastExamId(selectedId);
+    setSearch('');
+    setOnlySaved(false);
+    setStage('classroom');
+    void AsyncStorage.setItem(LAST_EXAM_KEY, selectedId).catch(() => {});
+  }, []);
+
   useEffect(() => {
+    if (stage !== 'classroom') return;
     let active = true;
     setLoading(true);
     setSubtrack('');
@@ -199,7 +271,7 @@ export function AcademyScreen({
     return () => {
       active = false;
     };
-  }, [examId, token]);
+  }, [examId, stage, token]);
 
   const videoCountByNode = useMemo(() => {
     const map = new Map<string, number>();
@@ -239,6 +311,7 @@ export function AcademyScreen({
 
     const q = search.trim().toLowerCase();
     const allOrderedTopics: Node[] = [];
+    let runningSeq = 0;
 
     const passFilter = (t: Node, parentText: string) => {
       if (onlySaved && !savedNodes.includes(t.node_id)) return false;
@@ -249,8 +322,13 @@ export function AcademyScreen({
     const groups = baseSubjects
       .map((subj) => {
         const direct = getChildren(subj);
-        const chapters: { id: string; title_bn: string; title_en: string; topics: Node[] }[] = [];
-        const looseTopics: Node[] = [];
+        const chapters: {
+          id: string;
+          title_bn: string;
+          title_en: string;
+          topics: { node: Node; seq: number }[];
+        }[] = [];
+        const looseTopics: { node: Node; seq: number }[] = [];
 
         const collectLeaves = (n: Node): Node[] => {
           const kids = getChildren(n);
@@ -264,45 +342,51 @@ export function AcademyScreen({
               passFilter(t, `${subj.title_bn} ${child.title_bn} ${child.title_en}`)
             );
             if (leaves.length) {
-              allOrderedTopics.push(...leaves);
+              const numbered = leaves.map((lf) => {
+                runningSeq += 1;
+                allOrderedTopics.push(lf);
+                return { node: lf, seq: runningSeq };
+              });
               chapters.push({
                 id: child.node_id,
                 title_bn: child.title_bn,
                 title_en: child.title_en,
-                topics: leaves,
+                topics: numbered,
               });
             }
           } else if (passFilter(child, `${subj.title_bn} ${subj.title_en}`)) {
+            runningSeq += 1;
             allOrderedTopics.push(child);
-            looseTopics.push(child);
+            looseTopics.push({ node: child, seq: runningSeq });
           }
         }
 
         if (looseTopics.length) {
           chapters.unshift({
             id: `${subj.node_id}-general`,
-            title_bn: 'মূল পাঠসমূহ',
-            title_en: 'Core Lessons',
+            title_bn: 'ধারাবাহিক মূল পাঠসমূহ',
+            title_en: 'Core Sequential Lessons',
             topics: looseTopics,
           });
         }
 
         if (!direct.length && (videoCountByNode.get(subj.node_id) || 0) > 0 && passFilter(subj, '')) {
+          runningSeq += 1;
           allOrderedTopics.push(subj);
           chapters.push({
             id: `${subj.node_id}-self`,
             title_bn: subj.title_bn,
             title_en: subj.title_en,
-            topics: [subj],
+            topics: [{ node: subj, seq: runningSeq }],
           });
         }
 
         const classCount = chapters.reduce(
-          (sum, c) => sum + c.topics.reduce((acc, t) => acc + (videoCountByNode.get(t.node_id) || 0), 0),
+          (sum, c) => sum + c.topics.reduce((acc, t) => acc + (videoCountByNode.get(t.node.node_id) || 0), 0),
           0
         );
         const doneCount = chapters.reduce(
-          (sum, c) => sum + c.topics.filter((t) => doneNodes.includes(t.node_id)).length,
+          (sum, c) => sum + c.topics.filter((t) => doneNodes.includes(t.node.node_id)).length,
           0
         );
         const topicCount = chapters.reduce((sum, c) => sum + c.topics.length, 0);
@@ -313,6 +397,17 @@ export function AcademyScreen({
 
     return { structuredSubjects: groups, flatTopics: allOrderedTopics };
   }, [tree, nodes, activeSub, search, onlySaved, videoCountByNode, savedNodes, doneNodes]);
+
+  // Next uncompleted video topic in strict sequential order so aspirant immediately knows what to study next
+  const nextSequentialTopic = useMemo(() => {
+    for (let i = 0; i < flatTopics.length; i++) {
+      const tp = flatTopics[i];
+      if (!doneNodes.includes(tp.node_id) && (videoCountByNode.get(tp.node_id) || 0) > 0) {
+        return { topic: tp, stepNumber: i + 1 };
+      }
+    }
+    return flatTopics[0] ? { topic: flatTopics[0], stepNumber: 1 } : null;
+  }, [flatTopics, doneNodes, videoCountByNode]);
 
   const resolveAndPlay = useCallback(
     async (mat: Material) => {
@@ -333,17 +428,15 @@ export function AcademyScreen({
         if (row.video_id && /^[a-zA-Z0-9_-]{11}$/.test(row.video_id)) {
           setActiveVideoId(row.video_id);
         } else {
-          setPlaybackErr(tr(lang, 'এই ভিডিওটি এখন চালু করা যাচ্ছে না।', 'Video playback unavailable.'));
+          setPlaybackErr('এই ভিডিওটি এখন চালু করা যাচ্ছে না।');
         }
       } catch (e) {
-        setPlaybackErr(
-          e instanceof Error ? e.message : tr(lang, 'ক্লাস চালু হয়নি। আবার চেষ্টা করুন।', 'Could not start class.')
-        );
+        setPlaybackErr(e instanceof Error ? e.message : 'ক্লাস চালু হয়নি। আবার চেষ্টা করুন।');
       } finally {
         setPlaybackBusy(false);
       }
     },
-    [token, lang]
+    [token]
   );
 
   const openTopic = useCallback(
@@ -443,48 +536,204 @@ export function AcademyScreen({
   }, [examCompletedCount, flatTopics.length]);
 
   const activeExamObj = exams.find((e) => e.exam_id === examId);
+  const lastExamObj = lastExamId ? exams.find((e) => e.exam_id === lastExamId) : null;
   const currentSpeed = SPEEDS[speedIdx];
 
+  const filteredGatewayCourses = useMemo(() => {
+    const q = courseSearch.trim().toLowerCase();
+    if (!q) return exams;
+    return exams.filter((e) => `${e.name_bn} ${e.name_en}`.toLowerCase().includes(q));
+  }, [courseSearch, exams]);
+
+  /* ════════════════════════ STAGE 1: COURSE SELECTION GATEWAY ════════════════════════ */
+  if (stage === 'gateway') {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
+        <KeyboardSafeScroll contentContainerStyle={s.wrap} showsVerticalScrollIndicator={false}>
+          <Reveal delay={0} distance={18}>
+            <GradientBox colors={['#070B1E', '#172554', '#1E3A8A']} style={s.gatewayHero}>
+              <FloatingOrb size={180} color="#6366F1" top={-60} right={-40} opacity={0.32} />
+              <FloatingOrb size={130} color="#10B981" bottom={-45} left={-30} opacity={0.22} period={8400} />
+
+              <View style={s.gatewayBadge}>
+                <Sparkles size={13} color="#6EE7B7" />
+                <Text style={s.gatewayBadgeText}>JobMama Academy · ১০০% ফ্রি পূর্ণাঙ্গ ক্লাসরুম</Text>
+              </View>
+
+              <Text style={s.gatewayTitle}>আপনি কোন পরীক্ষার প্রস্তুতি নিবেন?</Text>
+              <Text style={s.gatewaySub}>
+                নিচের তালিকা থেকে আপনার লক্ষ্য নির্বাচন করুন। প্রতিটি কোর্সে বিষয়, অধ্যায় ও ক্লাসের ক্রমানুসারে পূর্ণ প্রস্তুতি সাজানো রয়েছে।
+              </Text>
+
+              <View style={s.gatewaySearchWrap}>
+                <Search size={16} color="#64748B" />
+                <TextInput
+                  value={courseSearch}
+                  onChangeText={setCourseSearch}
+                  placeholder="কোর্সের নাম খুঁজুন (যেমন: বিসিএস, ব্যাংক, প্রাইমারি)…"
+                  placeholderTextColor="#94A3B8"
+                  style={s.gatewaySearchInput}
+                />
+                {Boolean(courseSearch) && (
+                  <Pressable onPress={() => setCourseSearch('')}>
+                    <X size={15} color="#64748B" />
+                  </Pressable>
+                )}
+              </View>
+            </GradientBox>
+          </Reveal>
+
+          {/* Quick Resume Last Course Banner */}
+          {lastExamObj && !courseSearch.trim() && (
+            <Reveal delay={80} distance={14}>
+              <PressScale
+                onPress={() => enterCourse(lastExamObj.exam_id)}
+                style={[s.resumeBanner, { backgroundColor: theme.card, borderColor: theme.primary }]}
+              >
+                <ShimmerSweep width={340} />
+                <View style={[s.resumeIconBox, { backgroundColor: theme.primary }]}>
+                  <Play size={16} color="#FFFFFF" fill="#FFFFFF" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>
+                    আগের অধ্যয়ন চালিয়ে যান
+                  </Text>
+                  <Text style={{ color: theme.text, fontSize: 15, fontWeight: '900', marginTop: 1 }}>
+                    {lastExamObj.name_bn}
+                  </Text>
+                </View>
+                <ChevronRight size={19} color={theme.primary} />
+              </PressScale>
+            </Reveal>
+          )}
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
+            <Text style={{ color: theme.text, fontSize: 15.5, fontWeight: '900' }}>
+              উপলব্ধ প্রস্তুতি কোর্সসমূহ ({bnNum(filteredGatewayCourses.length, 'bn')}টি)
+            </Text>
+            {catalogLoading && <ActivityIndicator size="small" color={theme.primary} />}
+          </View>
+
+          <View style={s.courseGrid}>
+            {filteredGatewayCourses.map((course, idx) => {
+              const meta = getCourseTheme(course.exam_id);
+              const CIcon = meta.Icon;
+              return (
+                <Reveal key={course.exam_id} index={idx} distance={18} duration={440} style={s.courseGridCol}>
+                  <PressScale
+                    onPress={() => enterCourse(course.exam_id)}
+                    style={[
+                      s.courseCard,
+                      {
+                        backgroundColor: theme.card,
+                        borderColor: lastExamId === course.exam_id ? meta.accent : theme.border,
+                      },
+                    ]}
+                  >
+                    <View style={s.courseCardTop}>
+                      <View style={[s.courseIconWrap, { backgroundColor: meta.soft }]}>
+                        <CIcon size={19} color={meta.accent} />
+                      </View>
+                      <View style={[s.courseStepBadge, { backgroundColor: theme.chipBg }]}>
+                        <Text style={{ color: theme.textMuted, fontSize: 10.5, fontWeight: '800' }}>
+                          কোর্স {idx + 1 < 10 ? `০${bnNum(idx + 1, 'bn')}` : bnNum(idx + 1, 'bn')}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={[s.courseName, { color: theme.text }]} numberOfLines={2}>
+                      {lang === 'en' ? course.name_en : course.name_bn}
+                    </Text>
+                    <Text style={{ color: meta.accent, fontSize: 11, fontWeight: '800', marginTop: 4 }}>
+                      {meta.tag}
+                    </Text>
+
+                    <View style={[s.courseEnterRow, { borderTopColor: theme.border }]}>
+                      <Text style={{ color: theme.textSub, fontSize: 11.5, fontWeight: '800' }}>
+                        ক্লাস শুরু করুন
+                      </Text>
+                      <ChevronRight size={14} color={meta.accent} />
+                    </View>
+                  </PressScale>
+                </Reveal>
+              );
+            })}
+          </View>
+        </KeyboardSafeScroll>
+      </View>
+    );
+  }
+
+  /* ════════════════════════ STAGE 2: FOCUSED SEQUENTIAL CLASSROOM ════════════════════════ */
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      <ScrollView contentContainerStyle={s.wrap} showsVerticalScrollIndicator={false}>
-        {/* Clean Masterclass Course Header — Tap to Switch Exam */}
-        <Reveal delay={0} distance={14}>
-          <GradientBox colors={['#090D20', '#1B2559', '#1E3A8A']} style={s.heroCard}>
-            <FloatingOrb size={150} color="#6366F1" top={-55} right={-35} opacity={0.3} />
+      <KeyboardSafeScroll contentContainerStyle={s.wrap} showsVerticalScrollIndicator={false}>
+        {/* Course Focus Masthead with Back-to-Courses Switcher */}
+        <Reveal delay={0} distance={16}>
+          <GradientBox colors={['#090D22', '#172554', '#1E3A8A']} style={s.heroCard}>
+            <FloatingOrb size={160} color="#6366F1" top={-55} right={-35} opacity={0.3} />
 
             <View style={s.heroTopRow}>
-              <PressScale
-                onPress={() => setExamSheetOpen(true)}
-                style={s.examPickerBtn}
-              >
-                <GraduationCap size={15} color="#A5F3FC" />
-                <Text style={s.examPickerLabel} numberOfLines={1}>
-                  {activeExamObj ? (lang === 'en' ? activeExamObj.name_en : activeExamObj.name_bn) : 'বিসিএস প্রিলিমিনারি'}
-                </Text>
-                <ChevronDown size={15} color="#A5F3FC" />
+              <PressScale onPress={() => setStage('gateway')} style={s.backCourseBtn}>
+                <ArrowLeft size={14} color="#A5F3FC" />
+                <Text style={s.backCourseText}>অন্য কোর্স বেছে নিন</Text>
               </PressScale>
 
               <View style={s.classCountBadge}>
+                <BlinkingDot size={6} color="#34D399" urgent={false} />
                 <CountUp
                   value={totalVideoClasses}
-                  format={(n) => `${bnNum(n, lang)}টি ক্লাস`}
+                  format={(n) => `${bnNum(n, 'bn')}টি ক্লাস`}
                   style={s.classCountText}
                 />
               </View>
             </View>
 
+            <Text style={s.activeCourseHeading}>
+              {activeExamObj ? (lang === 'en' ? activeExamObj.name_en : activeExamObj.name_bn) : 'বিসিএস প্রিলিমিনারি'}
+            </Text>
+            <Text style={s.activeCourseSub} numberOfLines={2}>
+              {track?.marks_summary_bn ||
+                'নিচের ক্রমানুসারে বিষয় ০১ থেকে ধারাবাহিকভাবে ক্লাস সম্পন্ন করুন ও শেষে টপিকভিত্তিক পরীক্ষা দিন।'}
+            </Text>
+
             <View style={s.progressRow}>
               <Text style={s.progressText}>
-                {bnNum(structuredSubjects.length, lang)}টি বিষয় · সম্পন্ন {bnNum(examCompletedCount, lang)}/{bnNum(flatTopics.length, lang)} টপিক
+                মোট {bnNum(structuredSubjects.length, 'bn')}টি বিষয় · সম্পন্ন {bnNum(examCompletedCount, 'bn')}/{bnNum(flatTopics.length, 'bn')} ধাপ
               </Text>
-              <Text style={s.progressPctText}>{bnNum(progressPct, lang)}%</Text>
+              <Text style={s.progressPctText}>{bnNum(progressPct, 'bn')}%</Text>
             </View>
             <AnimatedBar percent={progressPct} color="#34D399" track="rgba(255,255,255,0.16)" />
           </GradientBox>
         </Reveal>
 
-        {/* Unit / Track Switcher (ONLY shown when exam actually has multiple units like University/Medical) */}
+        {/* Next Sequential Lesson Spotlight Card — keeps aspirant 100% focused */}
+        {!loading && nextSequentialTopic && !search.trim() && !onlySaved && (
+          <Reveal delay={70} distance={14}>
+            <PressScale
+              onPress={() => void openTopic(nextSequentialTopic.topic)}
+              style={[s.nextStepCard, { backgroundColor: theme.card, borderColor: theme.primary }]}
+            >
+              <ShimmerSweep width={350} />
+              <View style={[s.nextStepBadge, { backgroundColor: theme.primary }]}>
+                <Play size={16} color="#FFFFFF" fill="#FFFFFF" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '900' }}>
+                  পরবর্তী ধারাবাহিক ক্লাস · ক্রম #{bnNum(nextSequentialTopic.stepNumber, 'bn')}
+                </Text>
+                <Text style={{ color: theme.text, fontSize: 14, fontWeight: '800', marginTop: 2 }} numberOfLines={1}>
+                  {nextSequentialTopic.topic.title_bn}
+                </Text>
+              </View>
+              <View style={[s.startNowPill, { backgroundColor: theme.primarySoft }]}>
+                <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '900' }}>শুরু করুন</Text>
+              </View>
+            </PressScale>
+          </Reveal>
+        )}
+
+        {/* Unit / Track Switcher (when exam has units like University / Medical) */}
         {subtracks.length > 1 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.unitRow}>
             <PressScale
@@ -524,14 +773,14 @@ export function AcademyScreen({
           </ScrollView>
         )}
 
-        {/* Single Clean Search + Saved Filter Bar */}
+        {/* Single Clean Search + Saved Bookmark Toggle */}
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <View style={[s.searchBar, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <Search size={16} color={theme.textMuted} />
             <TextInput
               value={search}
               onChangeText={setSearch}
-              placeholder="বিষয়, অধ্যায় বা ক্লাস খুঁজুন…"
+              placeholder="এই কোর্সের বিষয়, অধ্যায় বা ক্লাস খুঁজুন…"
               placeholderTextColor={theme.textMuted}
               style={[s.searchInput, { color: theme.text }]}
             />
@@ -560,12 +809,12 @@ export function AcademyScreen({
           </PressScale>
         </View>
 
-        {/* Clean Subject Accordions -> Chapters -> Numbered Video Lessons */}
+        {/* Sequential Subject Roadmap -> Chapter -> Numbered Timeline Lessons */}
         {loading ? (
           <View style={{ gap: 10 }}>
-            <Skeleton height={82} color={theme.chipBg} />
-            <Skeleton height={82} color={theme.chipBg} />
-            <Skeleton height={82} color={theme.chipBg} />
+            <Skeleton height={86} color={theme.chipBg} />
+            <Skeleton height={86} color={theme.chipBg} />
+            <Skeleton height={86} color={theme.chipBg} />
           </View>
         ) : structuredSubjects.length === 0 ? (
           <View style={[s.emptyBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -579,15 +828,17 @@ export function AcademyScreen({
             const isSearching = Boolean(search.trim()) || onlySaved;
             const isOpen = isSearching || expandedSubjectId === subject.node_id;
             const idxBadge = sIdx + 1 < 10 ? `০${bnNum(sIdx + 1, 'bn')}` : bnNum(sIdx + 1, 'bn');
+            const subPct = Math.min(100, Math.round((doneCount / Math.max(1, topicCount)) * 100));
 
             return (
-              <Reveal key={subject.node_id} index={sIdx} distance={14} duration={420}>
+              <Reveal key={subject.node_id} index={sIdx} distance={16} duration={440}>
                 <View
                   style={[
                     s.subjectCard,
                     {
                       backgroundColor: theme.card,
                       borderColor: isOpen ? theme.primary : theme.border,
+                      borderWidth: isOpen ? 1.4 : 1,
                     },
                   ]}
                 >
@@ -606,7 +857,7 @@ export function AcademyScreen({
                       <Text
                         style={{
                           color: isOpen ? '#FFFFFF' : theme.primary,
-                          fontSize: 13,
+                          fontSize: 12.5,
                           fontWeight: '900',
                         }}
                       >
@@ -615,93 +866,126 @@ export function AcademyScreen({
                     </View>
 
                     <View style={{ flex: 1 }}>
+                      <Text style={{ color: theme.primary, fontSize: 10.5, fontWeight: '800' }}>
+                        বিষয় {idxBadge}
+                      </Text>
                       <Text style={[s.subjectTitle, { color: theme.text }]} numberOfLines={2}>
                         {lang === 'en' ? subject.title_en : subject.title_bn}
                       </Text>
                       <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 2, fontWeight: '600' }}>
-                        {bnNum(topicCount, 'bn')}টি টপিক · {bnNum(classCount, 'bn')}টি ভিডিও
-                        {doneCount > 0 ? ` · ✓ ${bnNum(doneCount, 'bn')} সম্পন্ন` : ''}
+                        {bnNum(chapters.length, 'bn')}টি অধ্যায় · {bnNum(classCount, 'bn')}টি ভিডিও ক্লাস
+                        {doneCount > 0 ? ` · ✓ ${bnNum(subPct, 'bn')}% সম্পন্ন` : ''}
                       </Text>
                     </View>
 
                     {isOpen ? (
-                      <ChevronDown size={18} color={theme.primary} />
+                      <ChevronDown size={19} color={theme.primary} />
                     ) : (
-                      <ChevronRight size={18} color={theme.textMuted} />
+                      <ChevronRight size={19} color={theme.textMuted} />
                     )}
                   </Pressable>
 
                   {isOpen && (
                     <View style={[s.subjectBody, { borderTopColor: theme.border }]}>
-                      {chapters.map((ch) => (
+                      {chapters.map((ch, chIdx) => (
                         <View key={ch.id} style={s.chapterSection}>
-                          {chapters.length > 1 && (
-                            <View style={s.chapterHeaderRow}>
-                              <Layers size={12} color={theme.primary} />
-                              <Text style={[s.chapterTitle, { color: theme.primary }]}>
-                                {lang === 'en' ? ch.title_en : ch.title_bn}
-                              </Text>
-                            </View>
-                          )}
+                          <View style={[s.chapterHeaderRow, { backgroundColor: theme.primarySoft }]}>
+                            <Layers size={12} color={theme.primary} />
+                            <Text style={[s.chapterTitle, { color: theme.primary }]}>
+                              অধ্যায় {bnNum(chIdx + 1, 'bn')}: {lang === 'en' ? ch.title_en : ch.title_bn}
+                            </Text>
+                          </View>
 
-                          {ch.topics.map((tp, tIdx) => {
+                          {ch.topics.map(({ node: tp, seq }, tIdx) => {
                             const vidCount = videoCountByNode.get(tp.node_id) || 0;
                             const isDone = doneNodes.includes(tp.node_id);
+                            const isNextFocus = nextSequentialTopic?.topic.node_id === tp.node_id;
+                            const isLastInChapter = tIdx === ch.topics.length - 1;
+
                             return (
-                              <PressScale
-                                key={tp.node_id}
-                                onPress={() => void openTopic(tp)}
-                                style={[
-                                  s.lessonRow,
-                                  {
-                                    backgroundColor: isDone ? theme.successBg : theme.cardAlt,
-                                    borderColor: isDone ? theme.success : theme.border,
-                                  },
-                                ]}
-                              >
-                                <View
-                                  style={[
-                                    s.lessonDot,
-                                    {
-                                      backgroundColor: isDone
-                                        ? theme.success
-                                        : vidCount > 0
-                                          ? theme.primarySoft
-                                          : theme.chipBg,
-                                    },
-                                  ]}
-                                >
-                                  {isDone ? (
-                                    <CheckCircle2 size={14} color="#FFFFFF" />
-                                  ) : (
-                                    <Text
-                                      style={{
-                                        color: vidCount > 0 ? theme.primary : theme.textMuted,
-                                        fontSize: 11,
-                                        fontWeight: '900',
-                                      }}
-                                    >
-                                      {bnNum(tIdx + 1, 'bn')}
-                                    </Text>
+                              <View key={tp.node_id} style={s.timelineRowWrap}>
+                                {/* Sequential Timeline Spine */}
+                                <View style={s.timelineRail}>
+                                  <View
+                                    style={[
+                                      s.timelineNode,
+                                      {
+                                        backgroundColor: isDone
+                                          ? theme.success
+                                          : isNextFocus
+                                            ? theme.primary
+                                            : theme.primarySoft,
+                                      },
+                                    ]}
+                                  >
+                                    {isDone ? (
+                                      <CheckCircle2 size={13} color="#FFFFFF" />
+                                    ) : (
+                                      <Text
+                                        style={{
+                                          color: isNextFocus ? '#FFFFFF' : theme.primary,
+                                          fontSize: 10.5,
+                                          fontWeight: '900',
+                                        }}
+                                      >
+                                        {bnNum(seq, 'bn')}
+                                      </Text>
+                                    )}
+                                  </View>
+                                  {!isLastInChapter && (
+                                    <View
+                                      style={[
+                                        s.timelineLine,
+                                        { backgroundColor: isDone ? theme.success : theme.border },
+                                      ]}
+                                    />
                                   )}
                                 </View>
 
-                                <Text
-                                  style={[s.lessonTitle, { color: theme.text }]}
-                                  numberOfLines={2}
+                                <PressScale
+                                  onPress={() => void openTopic(tp)}
+                                  style={[
+                                    s.lessonCard,
+                                    {
+                                      backgroundColor: isDone
+                                        ? theme.successBg
+                                        : isNextFocus
+                                          ? theme.primarySoft
+                                          : theme.cardAlt,
+                                      borderColor: isDone
+                                        ? theme.success
+                                        : isNextFocus
+                                          ? theme.primary
+                                          : theme.border,
+                                    },
+                                  ]}
                                 >
-                                  {lang === 'en' ? tp.title_en : tp.title_bn}
-                                </Text>
-
-                                {vidCount > 0 ? (
-                                  <View style={[s.playBadge, { backgroundColor: theme.primary }]}>
-                                    <Play size={10} color="#FFFFFF" fill="#FFFFFF" />
-                                    <Text style={s.playBadgeText}>{bnNum(vidCount, 'bn')}</Text>
+                                  <View style={{ flex: 1 }}>
+                                    <Text
+                                      style={{
+                                        color: isDone ? theme.success : theme.textMuted,
+                                        fontSize: 10.5,
+                                        fontWeight: '800',
+                                      }}
+                                    >
+                                      ক্লাস ক্রম #{bnNum(seq, 'bn')}
+                                      {isNextFocus ? ' · এখন পড়ুন' : isDone ? ' · সম্পন্ন' : ''}
+                                    </Text>
+                                    <Text style={[s.lessonTitle, { color: theme.text }]} numberOfLines={2}>
+                                      {lang === 'en' ? tp.title_en : tp.title_bn}
+                                    </Text>
                                   </View>
-                                ) : (
-                                  <ChevronRight size={15} color={theme.textMuted} />
-                                )}
-                              </PressScale>
+
+                                  {vidCount > 0 ? (
+                                    <View style={[s.playBadge, { backgroundColor: theme.primary }]}>
+                                      <Play size={10} color="#FFFFFF" fill="#FFFFFF" />
+                                      <Text style={s.playBadgeText}>{bnNum(vidCount, 'bn')} ক্লাস</Text>
+                                    </View>
+                                  ) : (
+                                    <Target size={15} color={theme.textMuted} />
+                                  )}
+                                </PressScale>
+                              </View>
                             );
                           })}
                         </View>
@@ -713,68 +997,9 @@ export function AcademyScreen({
             );
           })
         )}
-      </ScrollView>
+      </KeyboardSafeScroll>
 
-      {/* ────────────── 16-EXAM COURSE PICKER BOTTOM SHEET ────────────── */}
-      <Modal
-        visible={examSheetOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setExamSheetOpen(false)}
-      >
-        <View style={s.sheetBackdrop}>
-          <Pressable style={{ flex: 1 }} onPress={() => setExamSheetOpen(false)} />
-          <View style={[s.sheetCard, { backgroundColor: theme.card }]}>
-            <View style={s.sheetHead}>
-              <Text style={{ color: theme.text, fontSize: 16.5, fontWeight: '900' }}>
-                পরীক্ষার কোর্স নির্বাচন করুন ({bnNum(exams.length, 'bn')}টি)
-              </Text>
-              <Pressable
-                onPress={() => setExamSheetOpen(false)}
-                style={[s.sheetClose, { backgroundColor: theme.chipBg }]}
-              >
-                <X size={16} color={theme.text} />
-              </Pressable>
-            </View>
-            <ScrollView style={{ maxHeight: 430 }} showsVerticalScrollIndicator={false}>
-              {exams.map((ex) => {
-                const active = ex.exam_id === examId;
-                return (
-                  <PressScale
-                    key={ex.exam_id}
-                    onPress={() => {
-                      setExamId(ex.exam_id);
-                      setExamSheetOpen(false);
-                    }}
-                    style={[
-                      s.examOptionRow,
-                      {
-                        backgroundColor: active ? theme.primarySoft : theme.cardAlt,
-                        borderColor: active ? theme.primary : theme.border,
-                      },
-                    ]}
-                  >
-                    <GraduationCap size={17} color={active ? theme.primary : theme.textSub} />
-                    <Text
-                      style={{
-                        flex: 1,
-                        color: active ? theme.primary : theme.text,
-                        fontSize: 14,
-                        fontWeight: active ? '900' : '700',
-                      }}
-                    >
-                      {lang === 'en' ? ex.name_en : ex.name_bn}
-                    </Text>
-                    {active && <CheckCircle2 size={17} color={theme.primary} />}
-                  </PressScale>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ────────────── CLEAN CINEMA VIDEO CLASSROOM MODAL ────────────── */}
+      {/* ────────────── KEYBOARD-SAFE CINEMA VIDEO CLASSROOM MODAL ────────────── */}
       <Modal
         visible={Boolean(activeTopic)}
         animationType="slide"
@@ -790,7 +1015,6 @@ export function AcademyScreen({
             paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 4 : 38,
           }}
         >
-          {/* Minimal Cinema Top Bar */}
           <View style={s.cinemaTop}>
             <View style={{ flex: 1, marginRight: 10 }}>
               <Text style={{ color: '#38BDF8', fontSize: 11, fontWeight: '800' }} numberOfLines={1}>
@@ -803,10 +1027,7 @@ export function AcademyScreen({
 
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               {activeTopic && (
-                <Pressable
-                  onPress={() => toggleSaved(activeTopic.node_id)}
-                  style={s.cinemaIconBtn}
-                >
+                <Pressable onPress={() => toggleSaved(activeTopic.node_id)} style={s.cinemaIconBtn}>
                   <Bookmark
                     size={16}
                     color={savedNodes.includes(activeTopic.node_id) ? '#FBBF24' : '#CBD5E1'}
@@ -834,8 +1055,7 @@ export function AcademyScreen({
             </View>
           </View>
 
-          {/* 16:9 Edge-to-Edge Video Stage */}
-          <View style={{ height: 230, backgroundColor: '#000000', justifyContent: 'center' }}>
+          <View style={{ height: 228, backgroundColor: '#000000', justifyContent: 'center' }}>
             {loadingLesson || playbackBusy ? (
               <View style={{ alignItems: 'center', gap: 8 }}>
                 <ActivityIndicator color="#38BDF8" size="large" />
@@ -866,7 +1086,6 @@ export function AcademyScreen({
             )}
           </View>
 
-          {/* Single Balanced Transport Strip */}
           {Boolean(activeVideoId) && (
             <View style={s.transportBar}>
               <PressScale onPress={() => stepLesson(-1)} style={s.tBtn}>
@@ -904,7 +1123,7 @@ export function AcademyScreen({
             </View>
           )}
 
-          <ScrollView contentContainerStyle={{ padding: 14, gap: 12, paddingBottom: 34 }}>
+          <KeyboardSafeScroll contentContainerStyle={{ padding: 14, gap: 12, paddingBottom: 38 }}>
             {playingMaterial && (
               <View style={s.lectureMetaCard}>
                 <Text style={s.lectureTitle}>{playingMaterial.title}</Text>
@@ -914,7 +1133,6 @@ export function AcademyScreen({
               </View>
             )}
 
-            {/* Clean 3-Action Row: Done, Topic MCQ, Notes */}
             {activeTopic && (
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <PressScale
@@ -944,7 +1162,7 @@ export function AcademyScreen({
                     style={[s.primaryActionBtn, { backgroundColor: '#4F46E5', flex: 1.15 }]}
                   >
                     <Trophy size={15} color="#FFFFFF" />
-                    <Text style={s.primaryActionText}>টপিক MCQ দিন</Text>
+                    <Text style={s.primaryActionText}>এই টপিকের MCQ</Text>
                   </PressScale>
                 )}
 
@@ -976,11 +1194,10 @@ export function AcademyScreen({
               </View>
             )}
 
-            {/* Episode list ONLY when topic has multiple video parts */}
             {videos.length > 1 && (
               <View style={{ gap: 8 }}>
                 <Text style={{ color: '#94A3B8', fontSize: 12, fontWeight: '800' }}>
-                  এই টপিকের সব পর্ব ({bnNum(videos.length, 'bn')}টি)
+                  এই ক্লাসের ধারাবাহিক পর্বসমূহ ({bnNum(videos.length, 'bn')}টি)
                 </Text>
                 {videos.map((v, i) => {
                   const on = playingMaterial?.id === v.id;
@@ -1003,7 +1220,7 @@ export function AcademyScreen({
                 })}
               </View>
             )}
-          </ScrollView>
+          </KeyboardSafeScroll>
         </View>
       </Modal>
     </View>
@@ -1011,32 +1228,106 @@ export function AcademyScreen({
 }
 
 const s = StyleSheet.create({
-  wrap: { padding: 14, paddingBottom: 30, gap: 11 },
-  heroCard: { borderRadius: 22, padding: 16 },
-  heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  examPickerBtn: {
-    flex: 1,
+  wrap: { padding: 14, paddingBottom: 32, gap: 11 },
+
+  gatewayHero: { borderRadius: 24, padding: 18 },
+  gatewayBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    backgroundColor: 'rgba(16,185,129,0.2)',
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 18,
+    marginBottom: 10,
+  },
+  gatewayBadgeText: { color: '#A7F3D0', fontSize: 11.5, fontWeight: '800' },
+  gatewayTitle: { color: '#FFFFFF', fontSize: 22, fontWeight: '900', lineHeight: 30 },
+  gatewaySub: { color: '#CBD5E1', fontSize: 12.5, lineHeight: 19, marginTop: 5, marginBottom: 14 },
+  gatewaySearchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: 'rgba(255,255,255,0.13)',
-    borderWidth: 1,
-    borderColor: 'rgba(165,243,252,0.28)',
+    backgroundColor: '#FFFFFF',
     borderRadius: 14,
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 4,
   },
-  examPickerLabel: { flex: 1, color: '#FFFFFF', fontSize: 14.5, fontWeight: '900' },
-  classCountBadge: {
-    backgroundColor: 'rgba(52,211,153,0.2)',
-    paddingHorizontal: 10,
+  gatewaySearchInput: { flex: 1, color: '#0F172A', fontSize: 13.5, paddingVertical: 8 },
+
+  resumeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    padding: 13,
+    overflow: 'hidden',
+  },
+  resumeIconBox: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+
+  courseGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10 },
+  courseGridCol: { width: '48.3%' },
+  courseCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 13,
+    justifyContent: 'space-between',
+    minHeight: 148,
+  },
+  courseCardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
+  courseIconWrap: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  courseStepBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  courseName: { fontSize: 14.2, fontWeight: '900', lineHeight: 20 },
+  courseEnterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    paddingTop: 8,
+    marginTop: 10,
+  },
+
+  heroCard: { borderRadius: 22, padding: 16 },
+  heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  backCourseBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.13)',
+    borderRadius: 12,
+    paddingHorizontal: 11,
     paddingVertical: 6,
+  },
+  backCourseText: { color: '#E0F2FE', fontSize: 12, fontWeight: '800' },
+  classCountBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(52,211,153,0.18)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 12,
   },
   classCountText: { color: '#6EE7B7', fontSize: 11.5, fontWeight: '900' },
+  activeCourseHeading: { color: '#FFFFFF', fontSize: 20, fontWeight: '900', marginTop: 11 },
+  activeCourseSub: { color: '#CBD5E1', fontSize: 12, lineHeight: 18, marginTop: 4 },
   progressRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 12 },
   progressText: { color: '#CBD5E1', fontSize: 11.5, fontWeight: '700' },
   progressPctText: { color: '#34D399', fontSize: 11.5, fontWeight: '900' },
+
+  nextStepCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    padding: 13,
+    overflow: 'hidden',
+  },
+  nextStepBadge: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  startNowPill: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
 
   unitRow: { gap: 7, paddingVertical: 2 },
   unitChip: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 7 },
@@ -1061,51 +1352,56 @@ const s = StyleSheet.create({
 
   emptyBox: { borderRadius: 18, borderWidth: 1, padding: 26, alignItems: 'center' },
 
-  subjectCard: { borderRadius: 18, borderWidth: 1, overflow: 'hidden' },
+  subjectCard: { borderRadius: 19, overflow: 'hidden' },
   subjectHeader: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 13 },
-  subjectNumBadge: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  subjectTitle: { fontSize: 14.5, fontWeight: '900', lineHeight: 20 },
-  subjectBody: { borderTopWidth: 1, paddingHorizontal: 12, paddingBottom: 12, paddingTop: 8, gap: 10 },
+  subjectNumBadge: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  subjectTitle: { fontSize: 14.8, fontWeight: '900', lineHeight: 20 },
+  subjectBody: { borderTopWidth: 1, paddingHorizontal: 12, paddingBottom: 14, paddingTop: 10, gap: 12 },
 
-  chapterSection: { gap: 6 },
-  chapterHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2, marginBottom: 2 },
-  chapterTitle: { fontSize: 12, fontWeight: '800' },
+  chapterSection: { gap: 8 },
+  chapterHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 9,
+  },
+  chapterTitle: { fontSize: 12, fontWeight: '900' },
 
-  lessonRow: {
+  timelineRowWrap: { flexDirection: 'row', alignItems: 'stretch', gap: 9 },
+  timelineRail: { width: 26, alignItems: 'center' },
+  timelineNode: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
+  },
+  timelineLine: { width: 2, flex: 1, marginTop: 2, marginBottom: -8 },
+
+  lessonCard: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     borderWidth: 1,
-    borderRadius: 13,
-    paddingHorizontal: 11,
+    borderRadius: 14,
+    paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  lessonDot: { width: 25, height: 25, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  lessonTitle: { flex: 1, fontSize: 13.2, fontWeight: '700', lineHeight: 19 },
+  lessonTitle: { fontSize: 13.4, fontWeight: '800', lineHeight: 19, marginTop: 1 },
   playBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 10,
   },
   playBadgeText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '900' },
-
-  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.58)', justifyContent: 'flex-end' },
-  sheetCard: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 16, paddingBottom: 26 },
-  sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  sheetClose: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  examOptionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    paddingHorizontal: 13,
-    paddingVertical: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 7,
-  },
 
   cinemaTop: {
     flexDirection: 'row',

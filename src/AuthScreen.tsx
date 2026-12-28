@@ -30,6 +30,7 @@ import {
 import { apiFetch, WEB_URL } from './api';
 import { CinematicTitle, FloatingOrb, GradientBox, PressScale, PulseRing, Reveal, ShimmerSweep } from './motion';
 import { tr, type AppTheme, type Lang } from './theme';
+import { KeyboardSafeScroll, useKeyboardHeight } from './keyboardSafe';
 import type { EducationLevel, ProfileData } from '../../src/profileModel';
 import { GENERAL_EDUCATION_LEVELS } from '../../src/qualificationCatalog';
 
@@ -129,6 +130,7 @@ export function AuthScreen({
   onAuthenticated: (token: string, user: AuthUser, remember: boolean) => Promise<void>;
 }) {
   const insets = useSafeAreaInsets();
+  const kbHeight = useKeyboardHeight();
   const topPad = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 8 : 12);
   const botPad = Math.max(insets.bottom, 20);
 
@@ -304,6 +306,7 @@ export function ProfileSetupScreen({
   onSkip: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const kbHeight = useKeyboardHeight();
   const topPad = Math.max(insets.top, Platform.OS === 'android' ? (StatusBar.currentHeight || 28) + 8 : 12);
   const botPad = Math.max(insets.bottom, 20);
 
@@ -407,39 +410,45 @@ export function ProfileSetupScreen({
   ];
 
   return (
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: theme.bg }}>
+    <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <View
         style={{
           backgroundColor: '#1E1B4B',
-          paddingTop: topPad + 10,
-          paddingBottom: 22,
+          paddingTop: topPad + (kbHeight > 0 ? 4 : 10),
+          paddingBottom: kbHeight > 0 ? 12 : 22,
           paddingHorizontal: 18,
-          borderBottomLeftRadius: 26,
-          borderBottomRightRadius: 26,
+          borderBottomLeftRadius: kbHeight > 0 ? 18 : 26,
+          borderBottomRightRadius: kbHeight > 0 ? 18 : 26,
           overflow: 'hidden',
         }}
       >
         <FloatingOrb size={190} color="#6366F1" top={-60} right={-40} opacity={0.32} />
         <FloatingOrb size={140} color="#22D3EE" bottom={-50} left={-30} opacity={0.18} period={8500} />
         <Reveal>
-          <View style={styles.heroPill}>
-            <Sparkles size={13} color="#A5F3FC" />
-            <Text style={styles.heroPillText}>
-              {tr(lang, 'স্মার্ট প্রোফাইল ও অ্যালার্ট সেটআপ', 'Smart Profile & Alert Setup')}
-            </Text>
-          </View>
-          <Text style={styles.setupTitle}>{tr(lang, 'আপনার যোগ্যতা ও নোটিফিকেশন পছন্দ', 'Your Qualifications & Alert Mode')}</Text>
-          <Text style={styles.setupSub}>
-            {tr(
-              lang,
-              'প্রোফাইলের যোগ্যতার সাথে চাকরি মিললেই স্বয়ংক্রিয় নোটিফিকেশন পেতে নিচের তথ্য দিন।',
-              'Fill in your details so matching circulars notify you automatically.'
-            )}
+          {kbHeight === 0 && (
+            <View style={styles.heroPill}>
+              <Sparkles size={13} color="#A5F3FC" />
+              <Text style={styles.heroPillText}>
+                {tr(lang, 'স্মার্ট প্রোফাইল ও অ্যালার্ট সেটআপ', 'Smart Profile & Alert Setup')}
+              </Text>
+            </View>
+          )}
+          <Text style={[styles.setupTitle, kbHeight > 0 && { fontSize: 17 }]}>
+            {tr(lang, 'আপনার যোগ্যতা ও নোটিফিকেশন পছন্দ', 'Your Qualifications & Alert Mode')}
           </Text>
+          {kbHeight === 0 && (
+            <Text style={styles.setupSub}>
+              {tr(
+                lang,
+                'প্রোফাইলের যোগ্যতার সাথে চাকরি মিললেই স্বয়ংক্রিয় নোটিফিকেশন পেতে নিচের তথ্য দিন।',
+                'Fill in your details so matching circulars notify you automatically.'
+              )}
+            </Text>
+          )}
         </Reveal>
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: botPad + 24 }} keyboardShouldPersistTaps="handled">
+      <KeyboardSafeScroll contentContainerStyle={{ padding: 16, paddingBottom: botPad + 28 }}>
         <Reveal delay={90}>
           {/* Notification Delivery Mode Selector right at Startup */}
           <View style={[styles.formCard, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 14 }]}>
@@ -562,8 +571,8 @@ export function ProfileSetupScreen({
             </Pressable>
           </View>
         </Reveal>
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardSafeScroll>
+    </View>
   );
 }
 
