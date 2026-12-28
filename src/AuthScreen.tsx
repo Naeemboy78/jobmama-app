@@ -311,12 +311,20 @@ export function ProfileSetupScreen({
   const botPad = Math.max(insets.bottom, 20);
 
   const [name, setName] = useState(initialName || '');
+  const [phone, setPhone] = useState(initialProfile.phone || '');
+  const [gender, setGender] = useState(initialProfile.gender || '');
   const [dob, setDob] = useState(initialProfile.birthDate || '');
   const [district, setDistrict] = useState(initialProfile.district || '');
+  const [presentAddress, setPresentAddress] = useState(initialProfile.presentAddress || '');
   const [eduLevel, setEduLevel] = useState<EducationLevel>(initialProfile.education?.[0]?.level || 'bachelors');
+  const [eduListExpanded, setEduListExpanded] = useState(false);
+  const [institution, setInstitution] = useState(initialProfile.education?.[0]?.institution || '');
   const [gpa, setGpa] = useState(initialProfile.education?.[0]?.gpa || '');
+  const [gpaScale, setGpaScale] = useState(initialProfile.education?.[0]?.gpaScale || '4.00');
   const [subject, setSubject] = useState(initialProfile.education?.[0]?.subject || '');
   const [passingYear, setPassingYear] = useState(initialProfile.education?.[0]?.passingYear || '');
+  const [experienceYears, setExperienceYears] = useState(initialProfile.experienceYears || '0');
+  const [skills, setSkills] = useState(initialProfile.skills || '');
   const [alertMode, setAlertMode] = useState<AlertDeliveryMode>(initialAlertMode);
 
   const [savingStage, setSavingStage] = useState<0 | 1 | 2 | 3>(0);
@@ -337,8 +345,13 @@ export function ProfileSetupScreen({
       const done = Boolean(passingYear.trim());
       const next: ProfileData = {
         ...initialProfile,
+        phone: phone.trim(),
+        gender: gender.trim(),
         birthDate: dob.trim(),
         district: district.trim(),
+        presentAddress: presentAddress.trim(),
+        experienceYears: experienceYears.trim(),
+        skills: skills.trim(),
         jobPreferences: {
           ...initialProfile.jobPreferences,
           preferredDistricts: district.trim() ? [district.trim()] : initialProfile.jobPreferences.preferredDistricts,
@@ -350,9 +363,9 @@ export function ProfileSetupScreen({
             degreeName: '',
             group: '',
             board: '',
-            institution: '',
+            institution: institution.trim(),
             gpa: gpa.trim(),
-            gpaScale: '4.00',
+            gpaScale: gpaScale || '4.00',
             subject: subject.trim(),
             passingYear: passingYear.trim(),
             resultStatus: done ? 'completed' : 'studying',
@@ -487,45 +500,157 @@ export function ProfileSetupScreen({
             })}
           </View>
 
-          <View style={[styles.formCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          {/* Box 2: Personal & Location Details (Strictly Vertical Top-to-Bottom Stacked Boxes) */}
+          <View style={[styles.formCard, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 14 }]}>
+            <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '900', marginBottom: 2 }}>ধাপ ০১</Text>
+            <Text style={{ color: theme.text, fontSize: 15.5, fontWeight: '900', marginBottom: 12 }}>
+              ব্যক্তিগত ও ঠিকানা সংক্রান্ত তথ্য
+            </Text>
+
             <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'পূর্ণ নাম', 'Full Name')}</Text>
-            <TextInput value={name} onChangeText={setName} placeholder={tr(lang, 'আপনার নাম', 'Your full name')} placeholderTextColor={theme.textMuted} style={input} />
+            <TextInput value={name} onChangeText={setName} placeholder={tr(lang, 'আপনার পূর্ণ নাম লিখুন', 'Your full name')} placeholderTextColor={theme.textMuted} style={input} />
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'মোবাইল নম্বর', 'Mobile Number')}</Text>
+            <TextInput value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="017XXXXXXXX" placeholderTextColor={theme.textMuted} style={input} />
 
             <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'জন্মতারিখ (YYYY-MM-DD)', 'Date of Birth (YYYY-MM-DD)')}</Text>
             <TextInput value={dob} onChangeText={setDob} placeholder="2002-01-22" placeholderTextColor={theme.textMuted} style={input} />
 
-            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'স্থায়ী জেলা', 'District')}</Text>
-            <TextInput value={district} onChangeText={setDistrict} placeholder={tr(lang, 'যেমন: ময়মনসিংহ, ঢাকা', 'e.g. Mymensingh, Dhaka')} placeholderTextColor={theme.textMuted} style={input} />
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'লিঙ্গ নির্বাচন করুন', 'Gender')}</Text>
+            <View style={{ gap: 7, marginBottom: 14 }}>
+              {[
+                ['male', 'পুরুষ (Male)'],
+                ['female', 'নারী (Female)'],
+              ].map(([gid, glabel]) => {
+                const on = gender === gid;
+                return (
+                  <PressScale
+                    key={gid}
+                    onPress={() => setGender(gid)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingHorizontal: 14,
+                      paddingVertical: 11,
+                      borderRadius: 13,
+                      borderWidth: on ? 1.6 : 1,
+                      borderColor: on ? theme.primary : theme.border,
+                      backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                    }}
+                  >
+                    <Text style={{ color: on ? theme.primary : theme.text, fontSize: 13.5, fontWeight: on ? '900' : '700' }}>
+                      {glabel}
+                    </Text>
+                    <CheckCircle2 size={17} color={on ? theme.primary : theme.textMuted} />
+                  </PressScale>
+                );
+              })}
+            </View>
 
-            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'সর্বোচ্চ শিক্ষাগত যোগ্যতা', 'Highest Education')}</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-              {GENERAL_EDUCATION_LEVELS.slice(0, 9).map((lv) => {
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'স্থায়ী জেলা', 'Permanent District')}</Text>
+            <TextInput value={district} onChangeText={setDistrict} placeholder={tr(lang, 'যেমন: ময়মনসিংহ, ঢাকা, রাজশাহী', 'e.g. Mymensingh, Dhaka')} placeholderTextColor={theme.textMuted} style={input} />
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'বর্তমান ঠিকানা', 'Present Address')}</Text>
+            <TextInput value={presentAddress} onChangeText={setPresentAddress} placeholder={tr(lang, 'থানা / উপজেলা ও জেলা', 'Upazila & District')} placeholderTextColor={theme.textMuted} style={[...input, { marginBottom: 4 }]} />
+          </View>
+
+          {/* Box 3: Education & Experience (Strictly Vertical Top-to-Bottom Stacked Boxes — ZERO Side-by-Side Inputs) */}
+          <View style={[styles.formCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '900', marginBottom: 2 }}>ধাপ ০২</Text>
+            <Text style={{ color: theme.text, fontSize: 15.5, fontWeight: '900', marginBottom: 12 }}>
+              সর্বোচ্চ শিক্ষাগত যোগ্যতা ও দক্ষতা
+            </Text>
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'সর্বোচ্চ শিক্ষাগত স্তর (উপর-নিচ বক্স থেকে বাছুন)', 'Highest Education Level')}</Text>
+            <View style={{ gap: 7, marginBottom: 14 }}>
+              {(eduListExpanded ? GENERAL_EDUCATION_LEVELS.slice(0, 10) : GENERAL_EDUCATION_LEVELS.slice(0, 5)).map((lv) => {
                 const active = eduLevel === lv.id;
                 return (
                   <PressScale
                     key={lv.id}
-                    onPress={() => setEduLevel(lv.id)}
-                    style={[styles.levelChip, { backgroundColor: active ? theme.primary : theme.chipBg, borderColor: active ? theme.primary : theme.border }]}
+                    onPress={() => {
+                      setEduLevel(lv.id);
+                      setGpaScale(lv.id === 'ssc' || lv.id === 'hsc' ? '5.00' : '4.00');
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingHorizontal: 14,
+                      paddingVertical: 11,
+                      borderRadius: 13,
+                      borderWidth: active ? 1.6 : 1,
+                      borderColor: active ? theme.primary : theme.border,
+                      backgroundColor: active ? theme.primarySoft : theme.inputBg,
+                    }}
                   >
-                    <Text style={{ color: active ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '700' }}>{lv.label}</Text>
+                    <Text style={{ color: active ? theme.primary : theme.text, fontSize: 13.5, fontWeight: active ? '900' : '700' }}>
+                      {lv.label}
+                    </Text>
+                    <CheckCircle2 size={17} color={active ? theme.primary : theme.textMuted} />
                   </PressScale>
                 );
               })}
-            </ScrollView>
-
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.label, { color: theme.text }]}>GPA / CGPA</Text>
-                <TextInput value={gpa} onChangeText={setGpa} keyboardType="decimal-pad" placeholder="3.50" placeholderTextColor={theme.textMuted} style={input} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'পাশের সাল', 'Passing Year')}</Text>
-                <TextInput value={passingYear} onChangeText={setPassingYear} keyboardType="number-pad" placeholder="2024" placeholderTextColor={theme.textMuted} style={input} />
-              </View>
+              <Pressable
+                onPress={() => setEduListExpanded((v) => !v)}
+                style={{ alignItems: 'center', paddingVertical: 6 }}
+              >
+                <Text style={{ color: theme.primary, fontSize: 12.5, fontWeight: '800' }}>
+                  {eduListExpanded ? '▲ সংক্ষিপ্ত তালিকা দেখান' : '▼ আরও ডিগ্রি দেখুন (ডিপ্লোমা, ইঞ্জিনিয়ারিং, ফাজিল, কামিল)'}
+                </Text>
+              </Pressable>
             </View>
 
-            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'বিষয় / বিভাগ', 'Subject / Major')}</Text>
-            <TextInput value={subject} onChangeText={setSubject} placeholder={tr(lang, 'যেমন: গণিত, বাংলা, CSE', 'e.g. Mathematics, CSE')} placeholderTextColor={theme.textMuted} style={input} />
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'বিষয় / বিভাগ (Subject / Department)', 'Subject / Major')}</Text>
+            <TextInput value={subject} onChangeText={setSubject} placeholder={tr(lang, 'যেমন: গণিত, বাংলা, ইংরেজি, CSE, হিসাববিজ্ঞান', 'e.g. Mathematics, CSE')} placeholderTextColor={theme.textMuted} style={input} />
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'শিক্ষা প্রতিষ্ঠান / বিশ্ববিদ্যালয় / বোর্ড', 'Institution / University / Board')}</Text>
+            <TextInput value={institution} onChangeText={setInstitution} placeholder={tr(lang, 'যেমন: ঢাকা বিশ্ববিদ্যালয় / জাতীয় বিশ্ববিদ্যালয়', 'University or Board')} placeholderTextColor={theme.textMuted} style={input} />
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'প্রাপ্ত ফলাফল (GPA / CGPA)', 'GPA / CGPA')}</Text>
+            <TextInput value={gpa} onChangeText={setGpa} keyboardType="decimal-pad" placeholder="3.50" placeholderTextColor={theme.textMuted} style={input} />
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'ফলাফলের স্কেল (GPA Scale)', 'GPA Scale')}</Text>
+            <View style={{ gap: 7, marginBottom: 14 }}>
+              {[
+                ['4.00', '৪.০০ স্কেল (স্নাতক / মাস্টার্স / ডিপ্লোমা)'],
+                ['5.00', '৫.০০ স্কেল (এসএসসি / এইচএসসি / সমমান)'],
+              ].map(([sc, lbl]) => {
+                const on = gpaScale === sc;
+                return (
+                  <PressScale
+                    key={sc}
+                    onPress={() => setGpaScale(sc)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingHorizontal: 14,
+                      paddingVertical: 10,
+                      borderRadius: 13,
+                      borderWidth: on ? 1.5 : 1,
+                      borderColor: on ? theme.primary : theme.border,
+                      backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                    }}
+                  >
+                    <Text style={{ color: on ? theme.primary : theme.text, fontSize: 13, fontWeight: on ? '900' : '700' }}>
+                      {lbl}
+                    </Text>
+                    <CheckCircle2 size={16} color={on ? theme.primary : theme.textMuted} />
+                  </PressScale>
+                );
+              })}
+            </View>
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'পাশের সাল (অধ্যয়নরত হলে ফাঁকা রাখুন)', 'Passing Year')}</Text>
+            <TextInput value={passingYear} onChangeText={setPassingYear} keyboardType="number-pad" placeholder="2024" placeholderTextColor={theme.textMuted} style={input} />
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'চাকরির অভিজ্ঞতা (বছর)', 'Work Experience (Years)')}</Text>
+            <TextInput value={experienceYears} onChangeText={setExperienceYears} keyboardType="decimal-pad" placeholder="0" placeholderTextColor={theme.textMuted} style={input} />
+
+            <Text style={[styles.label, { color: theme.text }]}>{tr(lang, 'বিশেষ দক্ষতা (কম্পিউটার, টাইপিং, ভাষা ইত্যাদি)', 'Skills')}</Text>
+            <TextInput value={skills} onChangeText={setSkills} placeholder={tr(lang, 'যেমন: MS Office, বাংলা-ইংরেজি টাইপিং, গ্রাফিকস', 'e.g. MS Office, Typing')} placeholderTextColor={theme.textMuted} style={input} />
 
             {savingStage > 0 ? (
               <View

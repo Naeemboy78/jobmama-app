@@ -8,6 +8,7 @@ import {
   Image,
   Linking,
   Modal,
+  PermissionsAndroid,
   Platform,
   Pressable,
   RefreshControl,
@@ -39,6 +40,7 @@ import {
   ChevronRight,
   ClipboardList,
   ExternalLink,
+  FileText,
   Film,
   Filter,
   Flame,
@@ -73,8 +75,9 @@ import {
   type ProfileData,
 } from '../src/profileModel';
 import { GENERAL_EDUCATION_LEVELS } from '../src/qualificationCatalog';
+import { RECENT_EXAM_PDF_CATALOG, materializeRecentExamPdf } from '../src/mcqMegaBank';
 import { apiFetch, bnNum, getGreeting, todayDhakaIso } from './src/api';
-import { pdfJsReaderHtml } from './src/mediaHtml';
+import { SmartDocumentViewerModal, type SmartDocTarget } from './src/SmartDocumentViewer';
 import {
   AuthScreen,
   ProfileSetupScreen,
@@ -127,7 +130,11 @@ const LANG_KEY = 'jobmama-lang';
 const CACHE_JOBS_KEY = 'jobmama-cache-jobs-v3';
 const SEEN_NOTIF_KEY = 'jobmama-seen-notifs-v1';
 const ALERT_MODE_KEY = 'jobmama-alert-mode-v1';
-const SEEN_MATCH_KEY = 'jobmama-seen-match-v1';
+const SEEN_MATCH_KEY = 'jobmama-seen-match-v2';
+const SEEN_EXAM_PDF_KEY = 'jobmama-seen-exam-pdf-v1';
+const LOCAL_INBOX_NOTIF_KEY = 'jobmama-local-inbox-v1';
+const DAILY_DIGEST_SCHED_KEY = 'jobmama-daily-digest-sched-v1';
+const NOTIF_CHANNEL_ID = 'jobmama-alerts-v2';
 
 type EduFilterId = 'all' | 'ssc' | 'hsc' | 'diploma' | 'bachelors' | 'masters';
 type GradeFilterId = 'all' | 'g9' | 'g10' | 'g11_12' | 'g13_16' | 'g17_20';
@@ -186,6 +193,8 @@ type NotificationItem = {
   body: string;
   job_url?: string | null;
   source_url?: string | null;
+  circular_key?: string | null;
+  exam_pdf_id?: string | null;
   category?: string;
   read_at?: number | null;
   created_at: number;
@@ -229,7 +238,7 @@ type NotifSettings = {
 
 const DEFAULT_NOTIF_SETTINGS: NotifSettings = {
   frequency: 'instant',
-  quietHours: { enabled: true, start: '22:00', end: '07:00' },
+  quietHours: { enabled: false, start: '23:00', end: '06:00' },
   channels: { inApp: true, browserPush: true, email: false },
   categories: {
     government: true,
@@ -240,6 +249,27 @@ const DEFAULT_NOTIF_SETTINGS: NotifSettings = {
     exam: true,
   },
 };
+
+function computeExactAgeLabel(birthIso?: string | null): string | null {
+  const s = String(birthIso || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const dob = new Date(`${s}T00:00:00`);
+  if (Number.isNaN(dob.getTime())) return null;
+  const now = new Date();
+  let yrs = now.getFullYear() - dob.getFullYear();
+  let mos = now.getMonth() - dob.getMonth();
+  let dys = now.getDate() - dob.getDate();
+  if (dys < 0) {
+    mos -= 1;
+    dys += 30;
+  }
+  if (mos < 0) {
+    yrs -= 1;
+    mos += 12;
+  }
+  if (yrs < 10 || yrs > 80) return null;
+  return `${bnNum(yrs, 'bn')} বছর ${bnNum(mos, 'bn')} মাস ${bnNum(dys, 'bn')} দিন`;
+}
 
 function inferCategory(row: ApiJobRow): string {
   const raw = `${row.category || ''} ${row.kind || ''} ${row.title || ''} ${row.organization || ''}`.toLowerCase();
@@ -336,16 +366,23 @@ function JobMamaShell() {
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [selectedJob, setSelectedJob] = useState<ApiJobRow | null>(null);
   const [circularUrl, setCircularUrl] = useState<string | null>(null);
+  const [activeExamPdfDoc, setActiveExamPdfDoc] = useState<SmartDocTarget | null>(null);
+  const [notifPermGranted, setNotifPermGranted] = useState<boolean>(false);
+  const [localInboxNotifs, setLocalInboxNotifs] = useState<NotificationItem[]>([]);
   const [circularDisplayMode, setCircularDisplayMode] = useState<'post' | 'circular'>('post');
   const [selectedCircularGroupKey, setSelectedCircularGroupKey] = useState<string | null>(null);
   const [alertMode, setAlertMode] = useState<AlertDeliveryMode>('both');
   const [alertModeConfigured, setAlertModeConfigured] = useState(true);
   const [alertPromptOpen, setAlertPromptOpen] = useState(false);
 
-  // Add education sheet
+  // Add education sheet (Strictly Top-to-Bottom Stacked Box fields)
   const [eduModalOpen, setEduModalOpen] = useState(false);
   const [newEduLevel, setNewEduLevel] = useState<EducationLevel>('bachelors');
+  const [newEduDegreeName, setNewEduDegreeName] = useState('');
+  const [newEduBoard, setNewEduBoard] = useState('');
+  const [newEduInst, setNewEduInst] = useState('');
   const [newEduGpa, setNewEduGpa] = useState('');
+  const [newEduScale, setNewEduScale] = useState('4.00');
   const [newEduSubj, setNewEduSubj] = useState('');
   const [newEduYear, setNewEduYear] = useState('');
 
@@ -404,6 +441,10 @@ function JobMamaShell() {
         setDrawerOpen(false);
         return true;
       }
+      if (activeExamPdfDoc) {
+        setActiveExamPdfDoc(null);
+        return true;
+      }
       if (circularUrl) {
         setCircularUrl(null);
         return true;
@@ -429,39 +470,156 @@ function JobMamaShell() {
     return () => sub.remove();
   }, [circularUrl, drawerOpen, selectedCircularGroupKey, selectedJob, tab]);
 
-  // Android Notification Permissions & Channel
+  // Restore local inbox notifications on boot
   useEffect(() => {
-    if (!token) return;
     void (async () => {
       try {
-        if (Platform.OS === 'android') {
-          await Notifications.setNotificationChannelAsync('jobmama-alerts', {
-            name: 'JobMama Job Matches',
-            importance: Notifications.AndroidImportance.HIGH,
-            sound: 'default',
-          });
-        }
-        const { status } = await Notifications.getPermissionsAsync();
-        if (status !== 'granted') {
-          await Notifications.requestPermissionsAsync();
+        const raw = await AsyncStorage.getItem(LOCAL_INBOX_NOTIF_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setLocalInboxNotifs(parsed);
         }
       } catch {
         /* ignore */
       }
     })();
-  }, [token]);
+  }, []);
 
-  // Notification tap deep-linking (supports both post-by-post and consolidated circular alerts)
+  // Reliable Android 13–16 (`targetSdk 36`) Notification Channel, Permission & Daily Digest Setup
+  const ensureAndroidNotifSetup = useCallback(async (interactive = false): Promise<boolean> => {
+    try {
+      if (Platform.OS === 'android') {
+        await Notifications.setNotificationChannelAsync(NOTIF_CHANNEL_ID, {
+          name: 'JobMama চাকরির অ্যালার্ট ও পরীক্ষার প্রশ্ন PDF',
+          importance: Notifications.AndroidImportance.MAX,
+          sound: 'default',
+          enableVibrate: true,
+          vibrationPattern: [0, 240, 160, 240],
+          lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+        });
+        if (Number(Platform.Version) >= 33) {
+          const hasAndroidPerm = await PermissionsAndroid.check(
+            PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+          );
+          if (!hasAndroidPerm) {
+            await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+          }
+        }
+      }
+      let perm = await Notifications.getPermissionsAsync();
+      if (perm.status !== 'granted') {
+        perm = await Notifications.requestPermissionsAsync();
+      }
+      const ok = perm.status === 'granted';
+      setNotifPermGranted(ok);
+      if (!ok && interactive) {
+        Alert.alert(
+          'নোটিফিকেশন পারমিশন প্রয়োজন',
+          'ফোনের Settings → Apps → JobMama → Notifications চালু করে দিন, তাহলে চাকরির ম্যাচ ও সাম্প্রতিক পরীক্ষার প্রশ্ন PDF অ্যালার্ট সঙ্গে সঙ্গে আসবে।',
+          [
+            { text: 'পরে', style: 'cancel' },
+            { text: 'সেটিংস খুলুন', onPress: () => void Linking.openSettings() },
+          ]
+        );
+      }
+      return ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Push both an Android system tray heads-up banner AND an in-app inbox record
+  const pushSystemAndInboxAlert = useCallback(
+    async (payload: {
+      id: string;
+      title: string;
+      body: string;
+      jobUrl?: string;
+      circularKey?: string;
+      examPdfId?: string;
+      category?: string;
+    }) => {
+      const createdAtSec = Math.floor(Date.now() / 1000);
+      const inboxItem: NotificationItem = {
+        id: payload.id,
+        title: payload.title,
+        body: payload.body,
+        job_url: payload.jobUrl || null,
+        circular_key: payload.circularKey || null,
+        exam_pdf_id: payload.examPdfId || null,
+        category: payload.category || 'match',
+        read_at: null,
+        created_at: createdAtSec,
+      };
+      setLocalInboxNotifs((prev) => {
+        const deduped = [inboxItem, ...prev.filter((x) => x.id !== payload.id)].slice(0, 80);
+        void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(deduped)).catch(() => {});
+        return deduped;
+      });
+
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: payload.title,
+          body: payload.body,
+          sound: 'default',
+          priority: Notifications.AndroidNotificationPriority.MAX,
+          data: {
+            jobUrl: payload.jobUrl || '',
+            circularKey: payload.circularKey || '',
+            examPdfId: payload.examPdfId || '',
+          },
+        },
+        trigger: Platform.OS === 'android' ? { channelId: NOTIF_CHANNEL_ID } : null,
+      }).catch(() => {});
+    },
+    []
+  );
+
   useEffect(() => {
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data as
-        | { jobUrl?: string; circularKey?: string }
-        | undefined;
-      if (data?.circularKey) {
+    if (!token) return;
+    void (async () => {
+      const ok = await ensureAndroidNotifSetup(false);
+      if (!ok) return;
+      // Schedule recurring daily 09:30 AM Job & Exam PDF Digest once
+      const alreadySched = await AsyncStorage.getItem(DAILY_DIGEST_SCHED_KEY);
+      if (!alreadySched) {
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: '📢 আজকের নতুন চাকরির সার্কুলার ও প্রশ্নব্যাংক প্রস্তুত!',
+            body: 'আপনার যোগ্যতার নতুন নিয়োগ বিজ্ঞপ্তি, আসন্ন ডেডলাইন ও সাম্প্রতিক পরীক্ষার প্রশ্ন PDF দেখে নিন।',
+            sound: 'default',
+            priority: Notifications.AndroidNotificationPriority.HIGH,
+            data: {},
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DAILY,
+            hour: 9,
+            minute: 30,
+            channelId: NOTIF_CHANNEL_ID,
+          },
+        }).catch(() => {});
+        await AsyncStorage.setItem(DAILY_DIGEST_SCHED_KEY, '1').catch(() => {});
+      }
+    })();
+  }, [ensureAndroidNotifSetup, token]);
+
+  // Notification tap deep-linking (supports post-by-post, consolidated circulars & Recent Exam Question Paper PDFs!)
+  useEffect(() => {
+    const openFromData = (data?: { jobUrl?: string; circularKey?: string; examPdfId?: string }) => {
+      if (!data) return;
+      if (data.examPdfId) {
+        const paper = materializeRecentExamPdf(data.examPdfId);
+        setActiveExamPdfDoc({
+          title: paper.titleBn,
+          examPaper: paper,
+        });
+        return;
+      }
+      if (data.circularKey) {
         setSelectedCircularGroupKey(data.circularKey);
         return;
       }
-      if (data?.jobUrl) {
+      if (data.jobUrl) {
         const hit = jobs.find((j) => j.source_url === data.jobUrl);
         if (hit) {
           setSelectedJob(hit);
@@ -469,6 +627,13 @@ function JobMamaShell() {
         }
       }
       setSubRoute('নোটিফিকেশন');
+    };
+
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as
+        | { jobUrl?: string; circularKey?: string; examPdfId?: string }
+        | undefined;
+      openFromData(data);
     });
     return () => sub.remove();
   }, [jobs]);
@@ -543,9 +708,11 @@ function JobMamaShell() {
               content: {
                 title: item.title,
                 body: item.body,
+                sound: 'default',
+                priority: Notifications.AndroidNotificationPriority.MAX,
                 data: { jobUrl: item.job_url || item.source_url || '' },
               },
-              trigger: null,
+              trigger: Platform.OS === 'android' ? { channelId: NOTIF_CHANNEL_ID } : null,
             }).catch(() => {});
           }
           fresh.forEach((n) => seen.add(n.id));
@@ -557,7 +724,8 @@ function JobMamaShell() {
         setNotifSettings((prev) => ({
           ...prev,
           ...setRes.settings,
-          quietHours: { ...prev.quietHours, ...(setRes.settings?.quietHours || {}) },
+          // Keep quietHours opt-in disabled unless explicitly toggled by user on mobile so nighttime alerts are never suppressed
+          quietHours: { ...prev.quietHours, ...(setRes.settings?.quietHours || {}), enabled: false },
           channels: { ...prev.channels, ...(setRes.settings?.channels || {}) },
           categories: { ...prev.categories, ...(setRes.settings?.categories || {}) },
         }));
@@ -1024,95 +1192,133 @@ function JobMamaShell() {
     [allCircularGroups, selectedCircularGroupKey]
   );
 
-  // Strict, Zero-False-Positive Profile-Match Notifications (respects category switches, quiet hours & chosen AlertDeliveryMode)
+  // Reliable Profile-Match, Urgent Deadline & Recent Exam Question Paper PDF Notifications
   useEffect(() => {
-    if (!token || needsSetup || !profile.education?.length) return;
+    if (!token || needsSetup || evaluatedJobs.length === 0) return;
     if (notifSettings.channels?.browserPush === false && notifSettings.channels?.inApp === false) return;
-
-    // Respect Quiet Hours (Asia/Dhaka)
-    if (notifSettings.quietHours?.enabled) {
-      try {
-        const dhakaHour = Number(
-          new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Dhaka', hour: '2-digit', hourCycle: 'h23' }).format(
-            new Date()
-          )
-        );
-        const startH = Number((notifSettings.quietHours.start || '22:00').split(':')[0]);
-        const endH = Number((notifSettings.quietHours.end || '07:00').split(':')[0]);
-        const inQuiet = startH > endH ? dhakaHour >= startH || dhakaHour < endH : dhakaHour >= startH && dhakaHour < endH;
-        if (inQuiet) return;
-      } catch {
-        /* ignore */
-      }
-    }
-
-    // Strict verified eligibility: status === 'eligible', open deadline, and category enabled in settings
-    const activeEligible = evaluatedJobs.filter((x) => {
-      if (x.match.status !== 'eligible') return false;
-      if (x.days !== null && x.days < 0) return false;
-      const catEnabled = notifSettings.categories?.[x.cat];
-      if (catEnabled === false) return false;
-      return true;
-    });
-    if (activeEligible.length === 0) return;
 
     void (async () => {
       try {
+        await ensureAndroidNotifSetup(false);
+
+        // 1. Recent Recruitment Exam Question Paper & Solution PDF Notification
+        if (notifSettings.categories?.exam !== false) {
+          const seenExamRaw = await AsyncStorage.getItem(SEEN_EXAM_PDF_KEY);
+          const seenExams = new Set<string>(seenExamRaw ? JSON.parse(seenExamRaw) : []);
+          const unseenExam = RECENT_EXAM_PDF_CATALOG.find((p) => !seenExams.has(p.id));
+          if (unseenExam) {
+            seenExams.add(unseenExam.id);
+            await AsyncStorage.setItem(SEEN_EXAM_PDF_KEY, JSON.stringify([...seenExams]));
+            await pushSystemAndInboxAlert({
+              id: `exam_pdf_${unseenExam.id}`,
+              title: `📄 সাম্প্রতিক পরীক্ষার প্রশ্ন PDF: ${unseenExam.orgBn}`,
+              body: `${unseenExam.titleBn} — নোটিফিকেশনে ট্যাপ করে অ্যাপের ভেতরেই সম্পূর্ণ প্রশ্নপত্র ও সমাধান PDF পড়ুন।`,
+              examPdfId: unseenExam.id,
+              category: 'exam_pdf',
+            });
+          }
+        }
+
+        // 2. Profile-Matched Job Circulars (Eligible first, then top Potential matches so users never miss out!)
+        const activeMatches = evaluatedJobs.filter((x) => {
+          if (x.match.status !== 'eligible' && x.match.status !== 'potential') return false;
+          if (x.days !== null && x.days < 0) return false;
+          const catEnabled = notifSettings.categories?.[x.cat];
+          if (catEnabled === false) return false;
+          return true;
+        });
+        if (activeMatches.length === 0) return;
+
+        // Sort strictly so verified 'eligible' matches always fire ahead of 'potential'
+        activeMatches.sort(
+          (a, b) => (a.match.status === 'eligible' ? 0 : 1) - (b.match.status === 'eligible' ? 0 : 1)
+        );
+
         const raw = await AsyncStorage.getItem(SEEN_MATCH_KEY);
         const seen = new Set<string>(raw ? JSON.parse(raw) : []);
         const isFirstSeed = seen.size === 0;
 
-        const freshPosts = activeEligible.filter((x) => !seen.has(`post:${x.job.source_url}`));
+        const freshPosts = activeMatches.filter((x) => !seen.has(`post:${x.job.source_url}`));
         const allowedGroupKeys = new Set(
-          activeEligible.map((x) => canonicalOrgKey(x.job.organization || x.job.org || ''))
+          activeMatches.map((x) => canonicalOrgKey(x.job.organization || x.job.org || ''))
         );
-        const eligibleGroups = allCircularGroups.filter(
-          (g) => g.eligibleCount > 0 && allowedGroupKeys.has(g.key) && !seen.has(`circ:${g.key}`)
+        const matchingGroups = allCircularGroups.filter(
+          (g) =>
+            (g.eligibleCount > 0 || g.potentialCount > 0) &&
+            allowedGroupKeys.has(g.key) &&
+            !seen.has(`circ:${g.key}`)
         );
 
-        if (freshPosts.length === 0 && eligibleGroups.length === 0) return;
+        if (freshPosts.length === 0 && matchingGroups.length === 0) return;
         const maxAlerts = isFirstSeed ? 1 : 2;
 
         if (alertMode === 'circular' || alertMode === 'both') {
-          for (const grp of eligibleGroups.slice(0, maxAlerts)) {
+          for (const grp of matchingGroups.slice(0, maxAlerts)) {
             const dlNote = grp.deadline ? ` · শেষ তারিখ: ${grp.deadline}` : '';
-            await Notifications.scheduleNotificationAsync({
-              content: {
-                title: `📢 ${grp.headline}`,
-                body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের মধ্যে ${bnNum(grp.eligibleCount, 'bn')}টি পদে আপনার শিক্ষাগত যোগ্যতা মিলেছে${dlNote}। সম্পূর্ণ সার্কুলার দেখুন।`,
-                data: { circularKey: grp.key },
-              },
-              trigger: null,
-            }).catch(() => {});
+            const matchCount = grp.eligibleCount > 0 ? grp.eligibleCount : grp.items.length;
+            await pushSystemAndInboxAlert({
+              id: `circ_alert_${grp.key}`,
+              title: `📢 ${grp.headline}`,
+              body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের মধ্যে ${bnNum(matchCount, 'bn')}টি পদ আপনার প্রোফাইলের সাথে সামঞ্জস্যপূর্ণ${dlNote}। সম্পূর্ণ PDF সার্কুলার দেখুন।`,
+              circularKey: grp.key,
+              category: 'circular',
+            });
           }
         }
 
         if (alertMode === 'post' || alertMode === 'both') {
           for (const item of freshPosts.slice(0, maxAlerts)) {
             const org = item.job.organization || item.job.org || 'নিয়োগ বিজ্ঞপ্তি';
-            const reasonTxt = item.match.reasons?.[0] || 'আপনার শিক্ষাগত যোগ্যতা ও বয়সসীমা মিলেছে';
+            const reasonTxt =
+              item.match.reasons?.[0] ||
+              (item.match.status === 'eligible'
+                ? 'আপনার শিক্ষাগত যোগ্যতা ও বয়সসীমা মিলেছে'
+                : 'নতুন প্রকাশিত নিয়োগ বিজ্ঞপ্তি — মূল PDF সার্কুলার দেখুন');
             const dlTxt = item.job.deadline ? ` · শেষ তারিখ ${item.job.deadline}` : '';
-            await Notifications.scheduleNotificationAsync({
-              content: {
-                title: `✅ যোগ্যতার পদ: ${item.job.title}`,
-                body: `${org} — ${reasonTxt}${dlTxt}`,
-                data: { jobUrl: item.job.source_url },
-              },
-              trigger: null,
-            }).catch(() => {});
+            await pushSystemAndInboxAlert({
+              id: `post_alert_${item.job.source_url}`,
+              title:
+                item.match.status === 'eligible'
+                  ? `✅ যোগ্যতার চাকরি: ${item.job.title}`
+                  : `🔔 নতুন নিয়োগ: ${item.job.title}`,
+              body: `${org} — ${reasonTxt}${dlTxt}`,
+              jobUrl: item.job.source_url,
+              category: 'match',
+            });
           }
         }
 
-        activeEligible.forEach((x) => seen.add(`post:${x.job.source_url}`));
-        allCircularGroups.filter((g) => g.eligibleCount > 0).forEach((g) => seen.add(`circ:${g.key}`));
+        activeMatches.forEach((x) => seen.add(`post:${x.job.source_url}`));
+        matchingGroups.forEach((g) => seen.add(`circ:${g.key}`));
         await AsyncStorage.setItem(SEEN_MATCH_KEY, JSON.stringify([...seen].slice(-1500)));
       } catch {
         /* ignore notification storage error */
       }
     })();
-  }, [alertMode, allCircularGroups, evaluatedJobs, needsSetup, notifSettings, profile.education, token]);
+  }, [
+    alertMode,
+    allCircularGroups,
+    ensureAndroidNotifSetup,
+    evaluatedJobs,
+    needsSetup,
+    notifSettings,
+    pushSystemAndInboxAlert,
+    token,
+  ]);
 
-  const unreadCount = useMemo(() => notifications.filter((n) => !n.read_at).length, [notifications]);
+  const combinedNotifications = useMemo(() => {
+    const map = new Map<string, NotificationItem>();
+    for (const item of localInboxNotifs) map.set(item.id, item);
+    for (const item of notifications) {
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  }, [localInboxNotifs, notifications]);
+
+  const unreadCount = useMemo(
+    () => combinedNotifications.filter((n) => !n.read_at).length,
+    [combinedNotifications]
+  );
 
   const profileCompletion = useMemo(() => {
     let pts = 0;
@@ -1509,18 +1715,103 @@ function JobMamaShell() {
           <ScrollView contentContainerStyle={styles.scrollContent}>
             <View style={styles.rowBetween}>
               <Text style={[styles.secTitle, { color: theme.text }]}>
-                {tr(lang, 'আপনার নোটিফিকেশন', 'Your Notifications')}
+                {tr(lang, 'আপনার নোটিফিকেশন ও প্রশ্ন PDF অ্যালার্ট', 'Notifications & Exam PDFs')}
               </Text>
               <Pressable
                 onPress={async () => {
+                  const nowSec = Math.floor(Date.now() / 1000);
                   await apiFetch('/me/notifications/read-all', token, { method: 'POST' }).catch(() => {});
-                  setNotifications((p) => p.map((n) => ({ ...n, read_at: Date.now() / 1000 })));
+                  setNotifications((p) => p.map((n) => ({ ...n, read_at: nowSec })));
+                  setLocalInboxNotifs((p) => {
+                    const next = p.map((n) => ({ ...n, read_at: nowSec }));
+                    void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(next)).catch(() => {});
+                    return next;
+                  });
                 }}
               >
                 <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>
                   {tr(lang, 'সব পঠিত করুন', 'Mark all read')}
                 </Text>
               </Pressable>
+            </View>
+
+            {/* Live Android Notification Status & Instant Verification Card */}
+            <View
+              style={[
+                styles.surfaceCard,
+                {
+                  backgroundColor: theme.card,
+                  borderColor: notifPermGranted ? theme.success : theme.warning,
+                  borderWidth: 1.4,
+                },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                  <BlinkingDot size={8} color={notifPermGranted ? '#10B981' : '#F59E0B'} urgent={!notifPermGranted} />
+                  <Text style={{ color: theme.text, fontSize: 14, fontWeight: '900', flex: 1 }}>
+                    {notifPermGranted
+                      ? 'Android পুশ নোটিফিকেশন চ্যানেল সচল ✓'
+                      : 'নোটিফিকেশন পারমিশন চালু করুন'}
+                  </Text>
+                </View>
+                {!notifPermGranted && (
+                  <Pressable
+                    onPress={() => void ensureAndroidNotifSetup(true)}
+                    style={{ backgroundColor: theme.primary, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 10 }}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>চালু করুন</Text>
+                  </Pressable>
+                )}
+              </View>
+              <Text style={{ color: theme.textSub, fontSize: 12, lineHeight: 18, marginBottom: 10 }}>
+                যোগ্যতার নতুন চাকরির সার্কুলার এবং সাম্প্রতিক অনুষ্ঠিত নিয়োগ পরীক্ষার প্রশ্নপত্র ও সমাধান PDF স্বয়ংক্রিয়ভাবে নোটিফিকেশনে আসবে।
+              </Text>
+
+              <View style={{ gap: 8 }}>
+                <PressScale
+                  onPress={async () => {
+                    await ensureAndroidNotifSetup(true);
+                    const sampleJob = matchedJobs[0]?.job || jobs[0];
+                    await pushSystemAndInboxAlert({
+                      id: `test_job_${Date.now()}`,
+                      title: sampleJob
+                        ? `✅ যোগ্যতার সার্কুলার অ্যালার্ট: ${sampleJob.title}`
+                        : '✅ JobMama — চাকরির নোটিফিকেশন সচল!',
+                      body: sampleJob
+                        ? `${sampleJob.organization || 'নিয়োগ বিজ্ঞপ্তি'} — ট্যাপ করে বিস্তারিত ও মূল PDF সার্কুলার দেখুন।`
+                        : 'নতুন সার্কুলার আপনার প্রোফাইলের সাথে মিললেই এভাবে পুশ নোটিফিকেশন আসবে।',
+                      jobUrl: sampleJob?.source_url || '',
+                      category: 'match',
+                    });
+                  }}
+                  style={[styles.primaryCta, { backgroundColor: theme.primary }]}
+                >
+                  <Bell size={15} color="#FFFFFF" />
+                  <Text style={styles.primaryCtaText}>সার্কুলার পুশ নোটিফিকেশন টেস্ট করুন</Text>
+                </PressScale>
+
+                <PressScale
+                  onPress={async () => {
+                    await ensureAndroidNotifSetup(true);
+                    const pickIdx = Math.floor(Math.random() * RECENT_EXAM_PDF_CATALOG.length);
+                    const examRec = RECENT_EXAM_PDF_CATALOG[pickIdx];
+                    await pushSystemAndInboxAlert({
+                      id: `exam_pdf_${examRec.id}_${Date.now()}`,
+                      title: `📄 পরীক্ষার প্রশ্ন ও সমাধান PDF: ${examRec.orgBn}`,
+                      body: `${examRec.titleBn} — ট্যাপ করলেই অ্যাপের ভেতরে সম্পূর্ণ প্রশ্নপত্র ও সমাধান PDF খুলবে!`,
+                      examPdfId: examRec.id,
+                      category: 'exam_pdf',
+                    });
+                  }}
+                  style={[styles.secondaryCta, { backgroundColor: theme.primarySoft, borderWidth: 1, borderColor: theme.primary }]}
+                >
+                  <FileText size={15} color={theme.primary} />
+                  <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 13.5 }}>
+                    সাম্প্রতিক পরীক্ষার প্রশ্ন PDF নোটিফিকেশন পাঠান
+                  </Text>
+                </PressScale>
+              </View>
             </View>
 
             <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -1596,14 +1887,14 @@ function JobMamaShell() {
 
             <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <Text style={[styles.cardSubHead, { color: theme.text }]}>
-                {tr(lang, 'পার্সোনালাইজড জব অ্যালার্ট সেটিংস', 'Personalized Alert Preferences')}
+                {tr(lang, 'পার্সোনালাইজড জব ও প্রশ্ন PDF অ্যালার্ট সেটিংস', 'Personalized Alert Preferences')}
               </Text>
               {([
                 ['government', 'সরকারি চাকরি অ্যালার্ট', 'Government Job Alerts'],
                 ['bank', 'ব্যাংক চাকরি অ্যালার্ট', 'Bank Job Alerts'],
                 ['private', 'বেসরকারি চাকরি অ্যালার্ট', 'Private Job Alerts'],
                 ['deadline', 'আবেদনের ডেডলাইন রিমাইন্ডার', 'Deadline Reminders'],
-                ['exam', 'পরীক্ষার সময়সূচি ও ফলাফল', 'Exam Dates & Results'],
+                ['exam', 'সাম্প্রতিক পরীক্ষার প্রশ্ন PDF ও সময়সূচি', 'Recent Exam Question PDFs & Dates'],
               ] as const).map(([k, bn, en]) => (
                 <View key={k} style={styles.toggleRow}>
                   <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '600', flex: 1 }}>
@@ -1624,39 +1915,79 @@ function JobMamaShell() {
                   />
                 </View>
               ))}
-
-              <Pressable
-                onPress={async () => {
-                  await Notifications.scheduleNotificationAsync({
-                    content: {
-                      title: 'JobMama — যোগ্যতার চাকরি অ্যালার্ট সচল!',
-                      body: 'নতুন সার্কুলার আপনার প্রোফাইলের সাথে মিললে ঠিক এভাবেই নোটিফিকেশন পাবেন।',
-                    },
-                    trigger: null,
-                  }).catch(() => {});
-                  Alert.alert('JobMama', tr(lang, 'টেস্ট নোটিফিকেশন পাঠানো হয়েছে!', 'Test notification sent!'));
-                }}
-                style={[styles.primaryCta, { backgroundColor: theme.primary, marginTop: 10 }]}
-              >
-                <Bell size={15} color="#FFFFFF" />
-                <Text style={styles.primaryCtaText}>
-                  {tr(lang, 'টেস্ট নোটিফিকেশন চেক করুন', 'Send Test Notification')}
-                </Text>
-              </Pressable>
             </View>
 
-            {notifications.length === 0 ? (
+            {/* Quick Recent Exam Question PDFs Strip inside Notification Center */}
+            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 10 }}>
+                <FileText size={17} color={theme.primary} />
+                <Text style={{ color: theme.text, fontSize: 14.5, fontWeight: '900', flex: 1 }}>
+                  সাম্প্রতিক পরীক্ষার প্রশ্নপত্র ও সমাধান PDF
+                </Text>
+              </View>
+              {RECENT_EXAM_PDF_CATALOG.slice(0, 4).map((rec) => (
+                <PressScale
+                  key={rec.id}
+                  onPress={() =>
+                    setActiveExamPdfDoc({
+                      title: rec.titleBn,
+                      examPaper: materializeRecentExamPdf(rec.id),
+                    })
+                  }
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    paddingVertical: 10,
+                    paddingHorizontal: 11,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: theme.border,
+                    backgroundColor: theme.inputBg,
+                    marginBottom: 8,
+                  }}
+                >
+                  <FileText size={17} color={theme.primary} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: theme.text, fontSize: 12.8, fontWeight: '800' }} numberOfLines={1}>
+                      {rec.titleBn}
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>{rec.orgBn}</Text>
+                  </View>
+                  <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '900' }}>PDF খুলুন →</Text>
+                </PressScale>
+              ))}
+            </View>
+
+            {combinedNotifications.length === 0 ? (
               <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border, alignItems: 'center', paddingVertical: 28 }]}>
                 <Bell size={26} color={theme.textMuted} />
                 <Text style={{ color: theme.textMuted, marginTop: 8 }}>
-                  {tr(lang, 'এখনো কোনো নোটিফিকেশন নেই।', 'No notifications yet.')}
+                  {tr(lang, 'এখনো কোনো নোটিফিকেশন নেই। উপরের টেস্ট বাটনে চাপ দিন।', 'No notifications yet.')}
                 </Text>
               </View>
             ) : (
-              notifications.map((n) => (
+              combinedNotifications.map((n) => (
                 <Pressable
                   key={n.id}
                   onPress={() => {
+                    const nowSec = Math.floor(Date.now() / 1000);
+                    setLocalInboxNotifs((prev) => {
+                      const next = prev.map((it) => (it.id === n.id ? { ...it, read_at: nowSec } : it));
+                      void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(next)).catch(() => {});
+                      return next;
+                    });
+                    setNotifications((prev) => prev.map((it) => (it.id === n.id ? { ...it, read_at: nowSec } : it)));
+
+                    if (n.exam_pdf_id) {
+                      const paper = materializeRecentExamPdf(n.exam_pdf_id);
+                      setActiveExamPdfDoc({ title: paper.titleBn, examPaper: paper });
+                      return;
+                    }
+                    if (n.circular_key) {
+                      setSelectedCircularGroupKey(n.circular_key);
+                      return;
+                    }
                     const target = n.job_url || n.source_url;
                     if (target) {
                       const hit = jobs.find((j) => j.source_url === target);
@@ -1673,128 +2004,435 @@ function JobMamaShell() {
                 >
                   <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{n.title}</Text>
                   <Text style={{ color: theme.textSub, fontSize: 13, marginTop: 4, lineHeight: 19 }}>{n.body}</Text>
+                  {Boolean(n.exam_pdf_id) && (
+                    <View style={{ marginTop: 8, alignSelf: 'flex-start', backgroundColor: theme.primary, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9 }}>
+                      <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>
+                        📄 অ্যাপেই প্রশ্ন ও সমাধান PDF পড়ুন
+                      </Text>
+                    </View>
+                  )}
                 </Pressable>
               ))
             )}
           </ScrollView>
         )}
 
-        {/* Profile & Education Screen */}
-        {subRoute === 'প্রোফাইল' && (
-          <KeyboardSafeScroll contentContainerStyle={styles.scrollContent}>
-            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-                <View style={[styles.bigAvatar, { backgroundColor: theme.primary }]}>
-                  <Text style={{ color: '#FFFFFF', fontSize: 22, fontWeight: '900' }}>
-                    {(user.name || 'J').trim()[0]?.toUpperCase()}
-                  </Text>
+        {/* Detailed Top-to-Bottom Stacked-Box Profile & Qualifications Screen (ZERO Side-by-Side Inputs) */}
+        {subRoute === 'প্রোফাইল' && (() => {
+          const exactAge = computeExactAgeLabel(profile.birthDate);
+          const sectorPrefRows: { key: keyof ProfileData['jobPreferences']; bn: string; desc: string }[] = [
+            { key: 'includeGovernment', bn: 'সরকারি চাকরি ও মন্ত্রণালয়/অধিদপ্তর', desc: 'বিসিএস, নন-ক্যাডার ও ১০ম–২০তম গ্রেডের সরকারি সার্কুলার' },
+            { key: 'includeBank', bn: 'বাংলাদেশ ব্যাংক ও সরকারি-বেসরকারি ব্যাংক', desc: 'AD, অফিসার, ক্যাশ ও সমন্বিত ব্যাংক নিয়োগ' },
+            { key: 'includeTeaching', bn: 'শিক্ষকতা (প্রাইমারি, NTRCA ও বিশ্ববিদ্যালয়)', desc: 'সহকারী শিক্ষক, প্রভাষক ও শিক্ষা খাতের নিয়োগ' },
+            { key: 'includePrivate', bn: 'বেসরকারি ও মাল্টিন্যাশনাল কোম্পানি', desc: 'কর্পোরেট, শিল্পপ্রতিষ্ঠান ও প্রাইভেট ক্যারিয়ার' },
+            { key: 'includeNgo', bn: 'এনজিও ও আন্তর্জাতিক উন্নয়ন সংস্থা', desc: 'BRAC, UN, উন্নয়ন প্রকল্প ও ফাউন্ডেশন' },
+            { key: 'includeIT', bn: 'আইটি, সফটওয়্যার ও প্রকৌশল খাত', desc: 'প্রোগ্রামার, মেইনটেন্যান্স ও উপ-সহকারী প্রকৌশলী' },
+          ];
+          const gradeRows: { grades: number[]; bn: string; sub: string }[] = [
+            { grades: [9], bn: '৯ম গ্রেড (১ম শ্রেণির গেজেটেড কর্মকর্তা)', sub: 'বিসিএস, ব্যাংক অফিসার ও সহকারী পরিচালক পর্যায়' },
+            { grades: [10], bn: '১০ম গ্রেড (২য় শ্রেণির কর্মকর্তা)', sub: 'উপ-সহকারী প্রকৌশলী, সিনিয়র নার্স ও সমমান' },
+            { grades: [11, 12], bn: '১১তম – ১২তম গ্রেড', sub: 'অধিদপ্তর ও মন্ত্রণালয়ের সুপারভাইজরি পদ' },
+            { grades: [13, 14, 15, 16], bn: '১৩তম – ১৬তম গ্রেড', sub: 'প্রাথমিক শিক্ষক, অফিস সহকারী কাম কম্পিউটার মুদ্রাক্ষরিক' },
+            { grades: [17, 18, 19, 20], bn: '১৭তম – ২০তম গ্রেড', sub: 'অফিস সহায়ক ও কারিগরি সহায়তা পদ' },
+          ];
+
+          return (
+            <KeyboardSafeScroll contentContainerStyle={styles.scrollContent}>
+              {/* Header Identity & Auto Age Box */}
+              <GradientBox colors={['#0B1120', '#1E1B4B', '#1D4ED8']} style={{ borderRadius: 22, padding: 17, marginBottom: 13 }}>
+                <FloatingOrb size={140} color="#6366F1" top={-45} right={-30} opacity={0.3} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 13 }}>
+                  <View style={[styles.bigAvatar, { backgroundColor: 'rgba(255,255,255,0.18)', borderWidth: 1.5, borderColor: '#93C5FD' }]}>
+                    <Text style={{ color: '#FFFFFF', fontSize: 22, fontWeight: '900' }}>
+                      {(user.name || 'J').trim()[0]?.toUpperCase()}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: '#FFFFFF', fontSize: 17.5, fontWeight: '900' }}>{user.name}</Text>
+                    <Text style={{ color: '#BFDBFE', fontSize: 12, marginTop: 2 }}>{user.email}</Text>
+                    {exactAge && (
+                      <Text style={{ color: '#6EE7B7', fontSize: 12, fontWeight: '800', marginTop: 4 }}>
+                        🎂 বর্তমান বয়স: {exactAge}
+                      </Text>
+                    )}
+                  </View>
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: theme.text, fontSize: 17, fontWeight: '900' }}>{user.name}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>{user.email}</Text>
-                  <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800', marginTop: 4 }}>
-                    {tr(lang, `প্রোফাইল সম্পূর্ণতা ${bnNum(profileCompletion, lang)}%`, `Profile ${profileCompletion}% complete`)}
-                  </Text>
+
+                <View style={{ marginTop: 12 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                    <Text style={{ color: '#E0E7FF', fontSize: 12, fontWeight: '700' }}>প্রোফাইল সম্পূর্ণতা</Text>
+                    <Text style={{ color: '#6EE7B7', fontSize: 12.5, fontWeight: '900' }}>{bnNum(profileCompletion, 'bn')}%</Text>
+                  </View>
+                  <AnimatedBar percent={profileCompletion} color="#34D399" track="rgba(255,255,255,0.16)" />
+                </View>
+              </GradientBox>
+
+              {/* SECTION 1: PERSONAL INFORMATION (Strictly Vertical Top-to-Bottom Stacked Boxes) */}
+              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '900', marginBottom: 2 }}>বক্স ০১</Text>
+                <Text style={[styles.cardSubHead, { color: theme.text }]}>ব্যক্তিগত তথ্য (উপর-নিচ বক্স)</Text>
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>পূর্ণ নাম</Text>
+                <TextInput
+                  value={user.name}
+                  onChangeText={(v) => setUser((u) => (u ? { ...u, name: v } : u))}
+                  placeholder="আপনার পূর্ণ নাম লিখুন"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                />
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>মোবাইল নম্বর</Text>
+                <TextInput
+                  value={profile.phone}
+                  onChangeText={(v) => setProfile((p) => ({ ...p, phone: v }))}
+                  keyboardType="phone-pad"
+                  placeholder="017XXXXXXXX"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                />
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                  জন্মতারিখ (YYYY-MM-DD — বয়সসীমা যাচাইয়ের জন্য)
+                </Text>
+                <TextInput
+                  value={profile.birthDate}
+                  onChangeText={(v) => setProfile((p) => ({ ...p, birthDate: v }))}
+                  placeholder="2000-06-15"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                />
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 6 }}>লিঙ্গ নির্বাচন করুন</Text>
+                <View style={{ gap: 8 }}>
+                  {[
+                    ['male', 'পুরুষ (Male)'],
+                    ['female', 'নারী (Female)'],
+                    ['other', 'অন্যান্য (Other)'],
+                  ].map(([gid, glbl]) => {
+                    const on = profile.gender === gid;
+                    return (
+                      <PressScale
+                        key={gid}
+                        onPress={() => setProfile((p) => ({ ...p, gender: gid }))}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          paddingHorizontal: 13,
+                          paddingVertical: 11,
+                          borderRadius: 12,
+                          borderWidth: on ? 1.5 : 1,
+                          borderColor: on ? theme.primary : theme.border,
+                          backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? theme.primary : theme.text, fontSize: 13.5, fontWeight: on ? '900' : '700' }}>
+                          {glbl}
+                        </Text>
+                        <CheckCircle2 size={17} color={on ? theme.primary : theme.textMuted} />
+                      </PressScale>
+                    );
+                  })}
                 </View>
               </View>
-            </View>
 
-            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.cardSubHead, { color: theme.text }]}>
-                {tr(lang, 'ব্যক্তিগত তথ্য ও জেলা', 'Personal & Location Info')}
-              </Text>
-              <TextInput
-                value={user.name}
-                onChangeText={(v) => setUser((u) => (u ? { ...u, name: v } : u))}
-                placeholder={tr(lang, 'পূর্ণ নাম', 'Full Name')}
-                placeholderTextColor={theme.textMuted}
-                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
-              />
-              <TextInput
-                value={profile.birthDate}
-                onChangeText={(v) => setProfile((p) => ({ ...p, birthDate: v }))}
-                placeholder={tr(lang, 'জন্মতারিখ (YYYY-MM-DD)', 'Birth Date (YYYY-MM-DD)')}
-                placeholderTextColor={theme.textMuted}
-                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
-              />
-              <TextInput
-                value={profile.district}
-                onChangeText={(v) => setProfile((p) => ({ ...p, district: v }))}
-                placeholder={tr(lang, 'স্থায়ী জেলা (যেমন: ঢাকা)', 'District (e.g. Dhaka)')}
-                placeholderTextColor={theme.textMuted}
-                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
-              />
-              <TextInput
-                value={profile.skills}
-                onChangeText={(v) => setProfile((p) => ({ ...p, skills: v }))}
-                placeholder={tr(lang, 'দক্ষতা (যেমন: MS Office, Typing, Python)', 'Skills')}
-                placeholderTextColor={theme.textMuted}
-                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
-              />
-              <Pressable
+              {/* SECTION 2: ADDRESS & WORKPLACE PREFERENCE (Strictly Vertical Top-to-Bottom Stacked Boxes) */}
+              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '900', marginBottom: 2 }}>বক্স ০২</Text>
+                <Text style={[styles.cardSubHead, { color: theme.text }]}>ঠিকানা ও কর্মস্থলের পছন্দ</Text>
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                  স্থায়ী জেলা (জেলা কোটার যোগ্যতা যাচাইয়ের জন্য)
+                </Text>
+                <TextInput
+                  value={profile.district}
+                  onChangeText={(v) => setProfile((p) => ({ ...p, district: v }))}
+                  placeholder="যেমন: ময়মনসিংহ, ঢাকা, চট্টগ্রাম, রাজশাহী"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                />
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>বর্তমান ঠিকানা</Text>
+                <TextInput
+                  value={profile.presentAddress}
+                  onChangeText={(v) => setProfile((p) => ({ ...p, presentAddress: v }))}
+                  placeholder="বাসা/গ্রাম, থানা/উপজেলা ও জেলা"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                />
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>স্থায়ী ঠিকানা (বিস্তারিত)</Text>
+                <TextInput
+                  value={profile.permanentAddress}
+                  onChangeText={(v) => setProfile((p) => ({ ...p, permanentAddress: v }))}
+                  placeholder="গ্রাম/মহল্লা, ডাকঘর, উপজেলা ও জেলা"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                />
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 6 }}>পছন্দের কর্মস্থলের পরিধি</Text>
+                <View style={{ gap: 8 }}>
+                  {[
+                    [true, 'সারা বাংলাদেশে যেকোনো কর্মস্থলে চাকরি করতে আগ্রহী'],
+                    [false, 'শুধু আমার নিজ জেলা ও আশেপাশের অঞ্চলের চাকরি অগ্রাধিকার'],
+                  ].map(([val, lbl]) => {
+                    const on = (profile.jobPreferences?.includeNationwide !== false) === Boolean(val);
+                    return (
+                      <PressScale
+                        key={String(val)}
+                        onPress={() =>
+                          setProfile((p) => ({
+                            ...p,
+                            jobPreferences: { ...p.jobPreferences, includeNationwide: Boolean(val) },
+                          }))
+                        }
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          paddingHorizontal: 13,
+                          paddingVertical: 11,
+                          borderRadius: 12,
+                          borderWidth: on ? 1.5 : 1,
+                          borderColor: on ? theme.primary : theme.border,
+                          backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? theme.primary : theme.text, fontSize: 13, fontWeight: on ? '900' : '700', flex: 1, marginRight: 8 }}>
+                          {lbl}
+                        </Text>
+                        <CheckCircle2 size={17} color={on ? theme.primary : theme.textMuted} />
+                      </PressScale>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* SECTION 3: MULTI-STAGE EDUCATIONAL QUALIFICATIONS (Vertical Stacked Cards) */}
+              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '900', marginBottom: 2 }}>বক্স ০৩</Text>
+                <Text style={[styles.cardSubHead, { color: theme.text, marginBottom: 6 }]}>
+                  শিক্ষাগত যোগ্যতাসমূহ (SSC, HSC, স্নাতক, মাস্টার্স)
+                </Text>
+                <Text style={{ color: theme.textMuted, fontSize: 12, lineHeight: 17, marginBottom: 11 }}>
+                  আপনার প্রতিটি ডিগ্রি নিচে আলাদা আলাদা কার্ডে যুক্ত করুন। এতে চাকরির ন্যূনতম শিক্ষাগত যোগ্যতা ও সিজিপিএ শতভাগ নির্ভুলভাবে ম্যাচ হবে।
+                </Text>
+
+                {(profile.education || []).length === 0 ? (
+                  <View style={{ backgroundColor: theme.inputBg, borderRadius: 12, padding: 13, marginBottom: 10 }}>
+                    <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+                      এখনো কোনো শিক্ষাগত ডিগ্রি যুক্ত করা হয়নি। নিচের বাটনে ট্যাপ করে যোগ করুন।
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={{ gap: 9, marginBottom: 12 }}>
+                    {profile.education.map((ed, idx) => {
+                      const lvObj = GENERAL_EDUCATION_LEVELS.find((l) => l.id === ed.level);
+                      return (
+                        <View
+                          key={ed.id || idx}
+                          style={{
+                            borderRadius: 14,
+                            borderWidth: 1,
+                            borderColor: theme.border,
+                            backgroundColor: theme.inputBg,
+                            padding: 12,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 14, flex: 1 }}>
+                              🎓 {ed.degreeName?.trim() || lvObj?.label || ed.level.toUpperCase()}
+                            </Text>
+                            <Pressable
+                              onPress={() => {
+                                const next = { ...profile, education: profile.education.filter((_, i) => i !== idx) };
+                                void saveProfile(next, user.name);
+                              }}
+                              hitSlop={8}
+                            >
+                              <Trash2 size={16} color={theme.danger} />
+                            </Pressable>
+                          </View>
+                          <View style={{ marginTop: 6, gap: 3 }}>
+                            {Boolean(ed.subject) && (
+                              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '700' }}>
+                                বিষয় / বিভাগ: {ed.subject}
+                              </Text>
+                            )}
+                            {Boolean(ed.institution || ed.board) && (
+                              <Text style={{ color: theme.textSub, fontSize: 12 }}>
+                                প্রতিষ্ঠান / বোর্ড: {[ed.institution, ed.board].filter(Boolean).join(' · ')}
+                              </Text>
+                            )}
+                            <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>
+                              {[
+                                ed.gpa ? `ফলাফল: GPA/CGPA ${ed.gpa}${ed.gpaScale ? ` (স্কেল ${ed.gpaScale})` : ''}` : '',
+                                ed.passingYear ? `পাশের সাল: ${ed.passingYear}` : 'অধ্যয়নরত',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </Text>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <PressScale
+                  onPress={() => setEduModalOpen(true)}
+                  style={[styles.secondaryCta, { backgroundColor: theme.primarySoft, borderWidth: 1, borderColor: theme.primary }]}
+                >
+                  <Plus size={16} color={theme.primary} />
+                  <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 13.5 }}>
+                    নতুন শিক্ষাগত যোগ্যতা / ডিগ্রি যুক্ত করুন
+                  </Text>
+                </PressScale>
+              </View>
+
+              {/* SECTION 4: WORK EXPERIENCE & TECHNICAL SKILLS (Vertical Stacked Boxes) */}
+              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '900', marginBottom: 2 }}>বক্স ০৪</Text>
+                <Text style={[styles.cardSubHead, { color: theme.text }]}>কাজের অভিজ্ঞতা ও কারিগরি দক্ষতা</Text>
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                  মোট চাকরির অভিজ্ঞতা (বছর — অভিজ্ঞতা না থাকলে 0 দিন)
+                </Text>
+                <TextInput
+                  value={profile.experienceYears || ''}
+                  onChangeText={(v) => setProfile((p) => ({ ...p, experienceYears: v }))}
+                  keyboardType="decimal-pad"
+                  placeholder="0"
+                  placeholderTextColor={theme.textMuted}
+                  style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                />
+
+                <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                  কম্পিউটার, টাইপিং ও পেশাগত দক্ষতাসমূহ
+                </Text>
+                <TextInput
+                  value={profile.skills}
+                  onChangeText={(v) => setProfile((p) => ({ ...p, skills: v }))}
+                  placeholder="যেমন: MS Word, Excel, বাংলা ও ইংরেজি টাইপিং (২০/৩০ শ.প্র.মি.), Accounting, Python"
+                  placeholderTextColor={theme.textMuted}
+                  multiline
+                  style={[
+                    styles.fieldInput,
+                    { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text, minHeight: 70, textAlignVertical: 'top' },
+                  ]}
+                />
+              </View>
+
+              {/* SECTION 5: PREFERRED JOB SECTORS & GOVT GRADES (Vertical Stacked Checkboxes) */}
+              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '900', marginBottom: 2 }}>বক্স ০৫</Text>
+                <Text style={[styles.cardSubHead, { color: theme.text }]}>পছন্দের চাকরির খাত (উপর-নিচ বক্স)</Text>
+                <View style={{ gap: 8, marginBottom: 14 }}>
+                  {sectorPrefRows.map((row) => {
+                    const active = profile.jobPreferences?.[row.key] !== false;
+                    return (
+                      <PressScale
+                        key={String(row.key)}
+                        onPress={() =>
+                          setProfile((p) => ({
+                            ...p,
+                            jobPreferences: { ...p.jobPreferences, [row.key]: !active },
+                          }))
+                        }
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: 12,
+                          borderRadius: 13,
+                          borderWidth: active ? 1.5 : 1,
+                          borderColor: active ? theme.primary : theme.border,
+                          backgroundColor: active ? theme.primarySoft : theme.inputBg,
+                        }}
+                      >
+                        <View style={{ flex: 1, marginRight: 10 }}>
+                          <Text style={{ color: active ? theme.primary : theme.text, fontSize: 13.5, fontWeight: '800' }}>
+                            {row.bn}
+                          </Text>
+                          <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 2 }}>{row.desc}</Text>
+                        </View>
+                        <CheckCircle2 size={18} color={active ? theme.primary : theme.textMuted} />
+                      </PressScale>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.cardSubHead, { color: theme.text, marginBottom: 8 }]}>
+                  পছন্দের সরকারি বেতন গ্রেড (উপর-নিচ বক্স)
+                </Text>
+                <View style={{ gap: 8 }}>
+                  {gradeRows.map((gr, gIdx) => {
+                    const allSelected = gr.grades.every((g) => (profile.preferredGrades || []).includes(g));
+                    return (
+                      <PressScale
+                        key={gIdx}
+                        onPress={() => {
+                          setProfile((p) => {
+                            const cur = new Set<number>(p.preferredGrades || []);
+                            if (allSelected) {
+                              gr.grades.forEach((g) => cur.delete(g));
+                            } else {
+                              gr.grades.forEach((g) => cur.add(g));
+                            }
+                            return { ...p, preferredGrades: Array.from(cur).sort((a, b) => a - b) };
+                          });
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: 12,
+                          borderRadius: 13,
+                          borderWidth: allSelected ? 1.5 : 1,
+                          borderColor: allSelected ? theme.success : theme.border,
+                          backgroundColor: allSelected ? theme.successBg : theme.inputBg,
+                        }}
+                      >
+                        <View style={{ flex: 1, marginRight: 10 }}>
+                          <Text style={{ color: allSelected ? theme.success : theme.text, fontSize: 13.2, fontWeight: '800' }}>
+                            {gr.bn}
+                          </Text>
+                          <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 2 }}>{gr.sub}</Text>
+                        </View>
+                        <CheckCircle2 size={18} color={allSelected ? theme.success : theme.textMuted} />
+                      </PressScale>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* SAVE ALL PROFILE & SYNC MATCHES CTA */}
+              <PressScale
                 onPress={async () => {
                   await saveProfile(profile, user.name);
-                  Alert.alert('JobMama', tr(lang, 'প্রোফাইল ও জব ম্যাচিং সফলভাবে আপডেট হয়েছে!', 'Profile & job matches synced!'));
+                  Alert.alert('JobMama', 'আপনার বিস্তারিত প্রোফাইল ও চাকরির যোগ্যতা ম্যাচিং সফলভাবে সংরক্ষিত হয়েছে!');
                 }}
-                style={[styles.primaryCta, { backgroundColor: theme.primary }]}
+                style={[styles.primaryCta, { backgroundColor: theme.primary, paddingVertical: 15, marginBottom: 12, overflow: 'hidden' }]}
               >
-                <CheckCircle2 size={16} color="#FFFFFF" />
-                <Text style={styles.primaryCtaText}>{tr(lang, 'প্রোফাইল সংরক্ষণ করুন', 'Save Profile')}</Text>
+                <ShimmerSweep width={340} />
+                <CheckCircle2 size={17} color="#FFFFFF" />
+                <Text style={[styles.primaryCtaText, { fontSize: 15 }]}>
+                  সম্পূর্ণ প্রোফাইল ও যোগ্যতা সংরক্ষণ করুন
+                </Text>
+              </PressScale>
+
+              <Pressable
+                onPress={() => void handleLogout()}
+                style={[styles.logoutCardBtn, { backgroundColor: theme.dangerBg, borderColor: theme.danger }]}
+              >
+                <LogOut size={16} color={theme.danger} />
+                <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 14 }}>
+                  {tr(lang, 'অ্যাকাউন্ট থেকে লগআউট করুন', 'Sign Out')}
+                </Text>
               </Pressable>
-            </View>
-
-            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <View style={styles.rowBetween}>
-                <Text style={[styles.cardSubHead, { color: theme.text, marginBottom: 0 }]}>
-                  {tr(lang, 'শিক্ষাগত যোগ্যতা', 'Education Records')}
-                </Text>
-                <Pressable
-                  onPress={() => setEduModalOpen(true)}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                >
-                  <Plus size={15} color={theme.primary} />
-                  <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 13 }}>
-                    {tr(lang, 'নতুন যোগ করুন', 'Add Degree')}
-                  </Text>
-                </Pressable>
-              </View>
-              {(profile.education || []).length === 0 ? (
-                <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 10 }}>
-                  {tr(lang, 'শিক্ষাগত যোগ্যতা যোগ করলে অটো জব ম্যাচিং চালু হবে।', 'Add your degrees to unlock automatic job matching.')}
-                </Text>
-              ) : (
-                profile.education.map((ed, idx) => (
-                  <View key={ed.id || idx} style={[styles.eduRow, { borderTopColor: theme.border }]}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{ed.level.toUpperCase()}</Text>
-                      <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
-                        {[ed.subject, ed.gpa ? `GPA ${ed.gpa}` : '', ed.passingYear].filter(Boolean).join(' · ')}
-                      </Text>
-                    </View>
-                    <Pressable
-                      onPress={() => {
-                        const next = { ...profile, education: profile.education.filter((_, i) => i !== idx) };
-                        void saveProfile(next, user.name);
-                      }}
-                    >
-                      <Trash2 size={16} color={theme.danger} />
-                    </Pressable>
-                  </View>
-                ))
-              )}
-            </View>
-
-            <Pressable
-              onPress={() => void handleLogout()}
-              style={[styles.logoutCardBtn, { backgroundColor: theme.dangerBg, borderColor: theme.danger }]}
-            >
-              <LogOut size={16} color={theme.danger} />
-              <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 14 }}>
-                {tr(lang, 'অ্যাকাউন্ট থেকে লগআউট করুন', 'Sign Out')}
-              </Text>
-            </Pressable>
-          </KeyboardSafeScroll>
-        )}
+            </KeyboardSafeScroll>
+          );
+        })()}
 
         {/* ───────────── TAB 1: EDITORIAL PROFESSIONAL HOME (ZERO AI GREETING FLUFF) ───────────── */}
         {!subRoute && tab === 'হোম' && (
@@ -3087,41 +3725,26 @@ function JobMamaShell() {
         )}
       </Modal>
 
-      {/* Pinch-Zoomable Official Circular Viewer */}
-      <Modal visible={Boolean(circularUrl)} animationType="slide" onRequestClose={() => setCircularUrl(null)}>
-        <View style={{ flex: 1, backgroundColor: theme.bg, paddingTop: topPad }}>
-          <View style={[styles.topHeaderInner, { backgroundColor: theme.card, borderBottomWidth: 1, borderBottomColor: theme.border, paddingHorizontal: 14, paddingBottom: 12 }]}>
-            <Pressable onPress={() => setCircularUrl(null)} style={styles.headerLeft}>
-              <ArrowLeft size={21} color={theme.primary} />
-              <Text style={[styles.headerTitle, { color: theme.text }]}>{tr(lang, 'মূল সার্কুলার', 'Official Circular')}</Text>
-            </Pressable>
-            {circularUrl && (
-              <Pressable onPress={() => void Linking.openURL(circularUrl)}>
-                <ExternalLink size={18} color={theme.primary} />
-              </Pressable>
-            )}
-          </View>
-          {circularUrl && (
-            <WebView
-              originWhitelist={['*']}
-              source={
-                circularUrl.toLowerCase().endsWith('.pdf')
-                  ? {
-                      baseUrl: 'https://jobmama.pages.dev',
-                      html: pdfJsReaderHtml(circularUrl, selectedJob?.title || 'Circular'),
-                    }
-                  : { uri: circularUrl }
-              }
-              style={{ flex: 1 }}
-              scalesPageToFit
-              builtInZoomControls
-              displayZoomControls={false}
-              javaScriptEnabled
-              domStorageEnabled
-            />
-          )}
-        </View>
-      </Modal>
+      {/* Universal CORS-Proof In-App PDF, Scanned Circular Image & Recent Exam Question Paper PDF Reader */}
+      <SmartDocumentViewerModal
+        doc={
+          activeExamPdfDoc
+            ? activeExamPdfDoc
+            : circularUrl
+              ? {
+                  url: circularUrl,
+                  title: selectedJob?.title || selectedCircularGroup?.headline || tr(lang, 'মূল সার্কুলার PDF', 'Official Circular'),
+                }
+              : null
+        }
+        token={token}
+        theme={theme}
+        lang={lang}
+        onClose={() => {
+          setActiveExamPdfDoc(null);
+          setCircularUrl(null);
+        }}
+      />
 
       {/* Detailed Multi-Criteria Job Filtering Studio Bottom Sheet */}
       <Modal visible={filterSheetOpen} transparent animationType="slide" onRequestClose={() => setFilterSheetOpen(false)}>
@@ -3482,91 +4105,213 @@ function JobMamaShell() {
         </View>
       </Modal>
 
-      {/* Add Education Sheet */}
+      {/* Add Education Sheet (Strictly Top-to-Bottom Stacked Boxes — ZERO Side-by-Side Inputs) */}
       <Modal visible={eduModalOpen} transparent animationType="slide" onRequestClose={() => setEduModalOpen(false)}>
         <View style={styles.sheetOverlay}>
           <Pressable style={{ flex: 1 }} onPress={() => setEduModalOpen(false)} />
-          <View style={[styles.sheetBox, { backgroundColor: theme.card, paddingBottom: kbHeight > 0 ? kbHeight + 14 : botPad + 16 }]}>
-            <Text style={[styles.cardSubHead, { color: theme.text }]}>{tr(lang, 'নতুন শিক্ষাগত যোগ্যতা', 'Add Education')}</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
-              {GENERAL_EDUCATION_LEVELS.slice(0, 8).map((lv) => (
-                <Pressable
-                  key={lv.id}
-                  onPress={() => setNewEduLevel(lv.id)}
-                  style={[styles.modePill, { backgroundColor: newEduLevel === lv.id ? theme.primary : theme.chipBg }]}
-                >
-                  <Text style={{ color: newEduLevel === lv.id ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '700' }}>
-                    {lv.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-            <TextInput
-              value={newEduSubj}
-              onChangeText={setNewEduSubj}
-              placeholder={tr(lang, 'বিষয় / বিভাগ', 'Subject / Group')}
-              placeholderTextColor={theme.textMuted}
-              style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
-            />
-            <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View
+            style={[
+              styles.sheetBox,
+              {
+                backgroundColor: theme.card,
+                paddingBottom: kbHeight > 0 ? kbHeight + 14 : botPad + 16,
+                maxHeight: '88%',
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <Text style={[styles.cardSubHead, { color: theme.text, marginBottom: 0 }]}>
+                নতুন শিক্ষাগত যোগ্যতা যুক্ত করুন
+              </Text>
+              <Pressable onPress={() => setEduModalOpen(false)} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
+                <X size={16} color={theme.text} />
+              </Pressable>
+            </View>
+
+            <KeyboardSafeScroll showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 10 }}>
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 6 }}>
+                পরীক্ষার স্তর নির্বাচন করুন (উপর-নিচ বক্স)
+              </Text>
+              <View style={{ gap: 7, marginBottom: 13 }}>
+                {GENERAL_EDUCATION_LEVELS.slice(0, 9).map((lv) => {
+                  const on = newEduLevel === lv.id;
+                  return (
+                    <PressScale
+                      key={lv.id}
+                      onPress={() => {
+                        setNewEduLevel(lv.id);
+                        setNewEduScale(lv.id === 'ssc' || lv.id === 'hsc' ? '5.00' : '4.00');
+                      }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingHorizontal: 13,
+                        paddingVertical: 10,
+                        borderRadius: 12,
+                        borderWidth: on ? 1.5 : 1,
+                        borderColor: on ? theme.primary : theme.border,
+                        backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                      }}
+                    >
+                      <Text style={{ color: on ? theme.primary : theme.text, fontSize: 13, fontWeight: on ? '900' : '700' }}>
+                        {lv.label}
+                      </Text>
+                      <CheckCircle2 size={16} color={on ? theme.primary : theme.textMuted} />
+                    </PressScale>
+                  );
+                })}
+              </View>
+
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                ডিগ্রির নাম (যেমন: B.Sc Honours / BBA / HSC / দাখিল)
+              </Text>
+              <TextInput
+                value={newEduDegreeName}
+                onChangeText={setNewEduDegreeName}
+                placeholder="ডিগ্রির নাম লিখুন (ঐচ্ছিক)"
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                বিষয় / বিভাগ (Subject / Group)
+              </Text>
+              <TextInput
+                value={newEduSubj}
+                onChangeText={setNewEduSubj}
+                placeholder="যেমন: বিজ্ঞান, গণিত, বাংলা, CSE, মার্কেটিং"
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                শিক্ষা প্রতিষ্ঠানের নাম (স্কুল / কলেজ / বিশ্ববিদ্যালয়)
+              </Text>
+              <TextInput
+                value={newEduInst}
+                onChangeText={setNewEduInst}
+                placeholder="শিক্ষা প্রতিষ্ঠানের নাম"
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                শিক্ষা বোর্ড / অনুমোদনকারী বিশ্ববিদ্যালয়
+              </Text>
+              <TextInput
+                value={newEduBoard}
+                onChangeText={setNewEduBoard}
+                placeholder="যেমন: ঢাকা বোর্ড / জাতীয় বিশ্ববিদ্যালয় / কারিগরি বোর্ড"
+                placeholderTextColor={theme.textMuted}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              />
+
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                প্রাপ্ত ফলাফল (GPA / CGPA)
+              </Text>
               <TextInput
                 value={newEduGpa}
                 onChangeText={setNewEduGpa}
-                placeholder="GPA / CGPA"
+                placeholder="যেমন: 3.65 বা 5.00"
                 keyboardType="decimal-pad"
                 placeholderTextColor={theme.textMuted}
-                style={[styles.fieldInput, { flex: 1, backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
               />
+
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 6 }}>
+                জিপিএ স্কেল নির্বাচন করুন
+              </Text>
+              <View style={{ gap: 7, marginBottom: 13 }}>
+                {[
+                  ['4.00', '৪.০০ স্কেল (স্নাতক / স্নাতকোত্তর / ডিপ্লোমা)'],
+                  ['5.00', '৫.০০ স্কেল (এসএসসি / এইচএসসি / সমমান)'],
+                ].map(([sc, lbl]) => {
+                  const on = newEduScale === sc;
+                  return (
+                    <PressScale
+                      key={sc}
+                      onPress={() => setNewEduScale(sc)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingHorizontal: 13,
+                        paddingVertical: 10,
+                        borderRadius: 12,
+                        borderWidth: on ? 1.5 : 1,
+                        borderColor: on ? theme.primary : theme.border,
+                        backgroundColor: on ? theme.primarySoft : theme.inputBg,
+                      }}
+                    >
+                      <Text style={{ color: on ? theme.primary : theme.text, fontSize: 12.8, fontWeight: on ? '900' : '700' }}>
+                        {lbl}
+                      </Text>
+                      <CheckCircle2 size={16} color={on ? theme.primary : theme.textMuted} />
+                    </PressScale>
+                  );
+                })}
+              </View>
+
+              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '800', marginBottom: 5 }}>
+                পাশের সাল (অধ্যয়নরত হলে ফাঁকা রাখুন)
+              </Text>
               <TextInput
                 value={newEduYear}
                 onChangeText={setNewEduYear}
-                placeholder={tr(lang, 'পাশের সাল', 'Year')}
+                placeholder="যেমন: 2023"
                 keyboardType="number-pad"
                 placeholderTextColor={theme.textMuted}
-                style={[styles.fieldInput, { flex: 1, backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                style={[styles.fieldInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
               />
-            </View>
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Pressable
-                onPress={() => setEduModalOpen(false)}
-                style={[styles.secondaryCta, { backgroundColor: theme.chipBg, flex: 1 }]}
-              >
-                <Text style={{ color: theme.text, fontWeight: '800' }}>{tr(lang, 'বাতিল', 'Cancel')}</Text>
-              </Pressable>
-              <Pressable
-                onPress={async () => {
-                  const statusVal = (newEduYear.trim() ? 'completed' : 'studying') as 'completed' | 'studying';
-                  const next: ProfileData = {
-                    ...profile,
-                    education: [
-                      {
-                        id: `edu-${Date.now()}`,
-                        level: newEduLevel,
-                        degreeName: '',
-                        group: '',
-                        board: '',
-                        institution: '',
-                        subject: newEduSubj.trim(),
-                        gpa: newEduGpa.trim(),
-                        gpaScale: '4.00',
-                        passingYear: newEduYear.trim(),
-                        resultStatus: statusVal,
-                        currentStatus: statusVal,
-                      },
-                      ...(profile.education || []),
-                    ],
-                  };
-                  setEduModalOpen(false);
-                  setNewEduSubj('');
-                  setNewEduGpa('');
-                  setNewEduYear('');
-                  await saveProfile(next, user.name);
-                }}
-                style={[styles.primaryCta, { backgroundColor: theme.primary, flex: 1 }]}
-              >
-                <Text style={styles.primaryCtaText}>{tr(lang, 'যোগ করুন', 'Save')}</Text>
-              </Pressable>
-            </View>
+
+              <View style={{ gap: 9, marginTop: 4 }}>
+                <PressScale
+                  onPress={async () => {
+                    const statusVal = (newEduYear.trim() ? 'completed' : 'studying') as 'completed' | 'studying';
+                    const next: ProfileData = {
+                      ...profile,
+                      education: [
+                        {
+                          id: `edu-${Date.now()}`,
+                          level: newEduLevel,
+                          degreeName: newEduDegreeName.trim(),
+                          group: '',
+                          board: newEduBoard.trim(),
+                          institution: newEduInst.trim(),
+                          subject: newEduSubj.trim(),
+                          gpa: newEduGpa.trim(),
+                          gpaScale: newEduScale || '4.00',
+                          passingYear: newEduYear.trim(),
+                          resultStatus: statusVal,
+                          currentStatus: statusVal,
+                        },
+                        ...(profile.education || []),
+                      ],
+                    };
+                    setEduModalOpen(false);
+                    setNewEduDegreeName('');
+                    setNewEduBoard('');
+                    setNewEduInst('');
+                    setNewEduSubj('');
+                    setNewEduGpa('');
+                    setNewEduYear('');
+                    await saveProfile(next, user.name);
+                  }}
+                  style={[styles.primaryCta, { backgroundColor: theme.primary }]}
+                >
+                  <CheckCircle2 size={16} color="#FFFFFF" />
+                  <Text style={styles.primaryCtaText}>এই ডিগ্রি যুক্ত ও সংরক্ষণ করুন</Text>
+                </PressScale>
+
+                <Pressable
+                  onPress={() => setEduModalOpen(false)}
+                  style={[styles.secondaryCta, { backgroundColor: theme.chipBg }]}
+                >
+                  <Text style={{ color: theme.text, fontWeight: '800' }}>{tr(lang, 'বাতিল করুন', 'Cancel')}</Text>
+                </Pressable>
+              </View>
+            </KeyboardSafeScroll>
           </View>
         </View>
       </Modal>

@@ -20,15 +20,18 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Activity,
   Award,
+  Bookmark,
   BookOpen,
   CalendarCheck,
   CheckCircle2,
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Lock,
   Mic,
   Newspaper,
@@ -45,7 +48,7 @@ import {
 } from 'lucide-react-native';
 import { API_URL, WEB_URL, apiFetch, bnNum } from './api';
 import { KeyboardSafeScroll, useKeyboardHeight } from './keyboardSafe';
-import { pdfJsReaderHtml } from './mediaHtml';
+import { SmartDocumentViewerModal, type SmartDocTarget } from './SmartDocumentViewer';
 import {
   AnimatedBar,
   BlinkingDot,
@@ -59,7 +62,12 @@ import {
 import { tr, type AppTheme, type Lang } from './theme';
 import {
   MEGA_SUBJECTS,
+  RECENT_EXAM_PDF_CATALOG,
+  buildTopicMeritList,
+  getCloudExpandedMcqCount,
   getMegaBankTotalCount,
+  materializeRecentExamPdf,
+  registerLiveCloudMcqs,
   sampleMegaMcqs,
   type MegaMcqItem,
   type MegaMcqSubjectId,
@@ -219,53 +227,13 @@ export function NewspapersScreen({ token, theme, lang }: { token: string; theme:
         )}
       </ScrollView>
 
-      <Modal visible={Boolean(readerItem)} animationType="slide" onRequestClose={() => setReaderItem(null)}>
-        <View style={{ flex: 1, backgroundColor: '#0F172A', paddingTop: topPad }}>
-          <View style={[styles.modalHeader, { backgroundColor: '#0F172A', borderBottomColor: '#1E293B' }]}>
-            <Text style={[styles.modalTitle, { color: '#FFFFFF' }]} numberOfLines={1}>
-              {readerItem?.title}
-            </Text>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              {readerItem && (
-                <Pressable
-                  onPress={() => void Linking.openURL(readerItem.pdfUrl)}
-                  style={[styles.closeChip, { backgroundColor: '#1E293B' }]}
-                >
-                  <ExternalLink size={14} color="#38BDF8" />
-                </Pressable>
-              )}
-              <Pressable
-                onPress={() => setReaderItem(null)}
-                style={[styles.closeChip, { backgroundColor: '#1E293B' }]}
-              >
-                <X size={16} color="#FFFFFF" />
-                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>
-                  {tr(lang, 'ফিরে যান', 'Back')}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-          {readerItem && (
-            <WebView
-              originWhitelist={['*']}
-              source={
-                readerItem.isPdf
-                  ? {
-                      baseUrl: 'https://jobmama.pages.dev',
-                      html: pdfJsReaderHtml(readerItem.pdfUrl, readerItem.title),
-                    }
-                  : { uri: readerItem.pdfUrl }
-              }
-              style={{ flex: 1, backgroundColor: '#0F172A' }}
-              scalesPageToFit
-              builtInZoomControls
-              displayZoomControls={false}
-              javaScriptEnabled
-              domStorageEnabled
-            />
-          )}
-        </View>
-      </Modal>
+      <SmartDocumentViewerModal
+        doc={readerItem ? { url: readerItem.pdfUrl, title: readerItem.title } : null}
+        token={token}
+        theme={theme}
+        lang={lang}
+        onClose={() => setReaderItem(null)}
+      />
     </View>
   );
 }
@@ -380,6 +348,17 @@ export function CalendarScreen({ token, theme, lang }: { token: string; theme: A
 
 /* ───────────────────────── 3. PRACTICE, MODEL TEST (16 EXAMS), DAILY QUIZ, CA & LEADERBOARD ───────────────────────── */
 
+const TOPIC_BEST_STORAGE_KEY = 'jobmama-topic-best-v1';
+const CLOUD_MCQ_CACHE_KEY = 'jobmama-cloud-mcqs-v1';
+
+type TopicBestRecord = {
+  marks: number;
+  total: number;
+  accuracyPct: number;
+  timeSec: number;
+  updatedAt: number;
+};
+
 export function QuizScreen({
   token,
   userName,
@@ -397,25 +376,32 @@ export function QuizScreen({
   presetNodeId?: string;
   presetTopicTitle?: string;
 }) {
-  const [subTab, setSubTab] = useState<'mega' | 'practice' | 'daily' | 'ca' | 'leaderboard'>(
+  const [subTab, setSubTab] = useState<'mega' | 'recent_pdf' | 'practice' | 'daily' | 'ca' | 'leaderboard'>(
     presetNodeId ? 'practice' : 'mega'
   );
+  const [pdfDocTarget, setPdfDocTarget] = useState<SmartDocTarget | null>(null);
 
-  // 165,000+ Topic-Wise Custom Timed Exam Studio & Live Exam Hall
+  // 1 Crore+ (১০,৭৫০,০০০+) Live MCQ Exam Studio & Handy OMR Hall
   const [megaSubject, setMegaSubject] = useState<MegaMcqSubjectId | 'all'>('bangla');
   const [megaSelectedTopics, setMegaSelectedTopics] = useState<string[]>([]);
   const [megaOnlyPyq, setMegaOnlyPyq] = useState<boolean>(false);
   const [megaMode, setMegaMode] = useState<'test' | 'practice'>('test');
   const [megaPenalty, setMegaPenalty] = useState<0 | 0.25 | 0.5>(0.25);
+  const [megaOmrLock, setMegaOmrLock] = useState<boolean>(true);
   const [megaCountInput, setMegaCountInput] = useState<string>('25');
   const [megaMinutesInput, setMegaMinutesInput] = useState<string>('15');
   const [megaExamActive, setMegaExamActive] = useState<boolean>(false);
   const [megaItems, setMegaItems] = useState<MegaMcqItem[]>([]);
   const [megaAns, setMegaAns] = useState<Record<string, number>>({});
+  const [megaBookmarked, setMegaBookmarked] = useState<Record<string, boolean>>({});
+  const [megaLiveFilter, setMegaLiveFilter] = useState<'all' | 'unanswered' | 'bookmarked'>('all');
+  const [megaFocusIndex, setMegaFocusIndex] = useState<number | null>(null);
   const [megaSubmitted, setMegaSubmitted] = useState<boolean>(false);
-  const [megaReviewFilter, setMegaReviewFilter] = useState<'all' | 'mistakes'>('all');
+  const [megaReviewFilter, setMegaReviewFilter] = useState<'all' | 'mistakes' | 'bookmarked'>('all');
   const [megaElapsedSec, setMegaElapsedSec] = useState<number>(0);
   const [megaDurationSec, setMegaDurationSec] = useState<number>(15 * 60);
+  const [topicBestMap, setTopicBestMap] = useState<Record<string, TopicBestRecord>>({});
+  const [cloudAddedCount, setCloudAddedCount] = useState<number>(() => getCloudExpandedMcqCount());
 
   const normalizeDigits = (raw: string) =>
     raw.replace(/[০-৯]/g, (d) => String(d.charCodeAt(0) - 2534)).replace(/[^\d]/g, '');
@@ -424,16 +410,74 @@ export function QuizScreen({
   const parsedMegaMinutes = Math.max(0, Math.min(240, Number(normalizeDigits(megaMinutesInput)) || 0));
 
   const activeMegaSubjectObj = MEGA_SUBJECTS.find((s) => s.id === megaSubject) || null;
+  const activeTopicKey =
+    megaSelectedTopics.length === 1
+      ? megaSelectedTopics[0]
+      : megaSelectedTopics.length > 1
+        ? `${megaSubject}:${[...megaSelectedTopics].sort().join(',')}`
+        : `subj:${megaSubject}`;
+  const activeScopeTitleBn =
+    megaSelectedTopics.length === 1
+      ? activeMegaSubjectObj?.topics.find((t) => t.id === megaSelectedTopics[0])?.titleBn || 'নির্বাচিত টপিক'
+      : activeMegaSubjectObj
+        ? activeMegaSubjectObj.titleBn
+        : 'পূর্ণ মডেল সিলেবাস';
+
   const megaTotalCount = getMegaBankTotalCount({
     subjectId: megaSubject,
     topicIds: megaSelectedTopics.length > 0 ? megaSelectedTopics : undefined,
     onlyPastYear: megaOnlyPyq,
   });
 
+  // Restore persisted topic best scores & cached live cloud MCQs
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [rawBest, rawCloud] = await Promise.all([
+          AsyncStorage.getItem(TOPIC_BEST_STORAGE_KEY),
+          AsyncStorage.getItem(CLOUD_MCQ_CACHE_KEY),
+        ]);
+        if (rawBest) {
+          const parsed = JSON.parse(rawBest);
+          if (parsed && typeof parsed === 'object') setTopicBestMap(parsed);
+        }
+        if (rawCloud) {
+          const list = JSON.parse(rawCloud);
+          if (Array.isArray(list)) {
+            registerLiveCloudMcqs(list);
+            setCloudAddedCount(getCloudExpandedMcqCount());
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+  }, []);
+
+  const persistCloudQuestions = useCallback(async (newBatch: any[]) => {
+    if (!Array.isArray(newBatch) || newBatch.length === 0) return;
+    const added = registerLiveCloudMcqs(newBatch);
+    if (added > 0) {
+      setCloudAddedCount(getCloudExpandedMcqCount());
+      try {
+        const prevRaw = await AsyncStorage.getItem(CLOUD_MCQ_CACHE_KEY);
+        const prev = prevRaw ? JSON.parse(prevRaw) : [];
+        const merged = [...newBatch, ...(Array.isArray(prev) ? prev : [])].slice(0, 500);
+        await AsyncStorage.setItem(CLOUD_MCQ_CACHE_KEY, JSON.stringify(merged));
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
   const toggleMegaTopicSelection = (tid: string) => {
     setMegaSelectedTopics((prev) =>
       prev.includes(tid) ? prev.filter((x) => x !== tid) : [...prev, tid]
     );
+  };
+
+  const toggleMegaBookmark = (qid: string) => {
+    setMegaBookmarked((prev) => ({ ...prev, [qid]: !prev[qid] }));
   };
 
   const launchCustomMegaExam = () => {
@@ -446,12 +490,54 @@ export function QuizScreen({
     });
     setMegaItems(items);
     setMegaAns({});
+    setMegaBookmarked({});
+    setMegaLiveFilter('all');
+    setMegaFocusIndex(null);
     setMegaSubmitted(false);
     setMegaReviewFilter('all');
     setMegaElapsedSec(0);
     setMegaDurationSec(parsedMegaMinutes * 60);
     setMegaExamActive(true);
   };
+
+  const finalizeMegaSubmission = useCallback(
+    (items: MegaMcqItem[], ansMap: Record<string, number>, elapsed: number) => {
+      setMegaSubmitted(true);
+      setMegaFocusIndex(null);
+      if (!items.length) return;
+      let r = 0;
+      let w = 0;
+      for (const q of items) {
+        const p = ansMap[q.id];
+        if (p === undefined) continue;
+        if (p === q.correctIndex) r++;
+        else w++;
+      }
+      const marks = Number((r - (megaMode === 'test' ? w * megaPenalty : 0)).toFixed(2));
+      const acc = Math.round((r / Math.max(1, items.length)) * 100);
+      setTopicBestMap((prev) => {
+        const old = prev[activeTopicKey];
+        const oldRatio = old ? old.marks / Math.max(1, old.total) : -999;
+        const newRatio = marks / Math.max(1, items.length);
+        if (!old || newRatio >= oldRatio) {
+          const next = {
+            ...prev,
+            [activeTopicKey]: {
+              marks,
+              total: items.length,
+              accuracyPct: acc,
+              timeSec: Math.max(1, elapsed),
+              updatedAt: Date.now(),
+            },
+          };
+          void AsyncStorage.setItem(TOPIC_BEST_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+          return next;
+        }
+        return prev;
+      });
+    },
+    [activeTopicKey, megaMode, megaPenalty]
+  );
 
   // Live exam timer (counts up & auto-submits when countdown hits 0)
   useEffect(() => {
@@ -460,14 +546,14 @@ export function QuizScreen({
       setMegaElapsedSec((prev) => {
         const next = prev + 1;
         if (megaDurationSec > 0 && next >= megaDurationSec) {
-          setMegaSubmitted(true);
+          finalizeMegaSubmission(megaItems, megaAns, megaDurationSec);
           return megaDurationSec;
         }
         return next;
       });
     }, 1000);
     return () => clearInterval(iv);
-  }, [megaDurationSec, megaExamActive, megaSubmitted]);
+  }, [finalizeMegaSubmission, megaAns, megaDurationSec, megaExamActive, megaItems, megaSubmitted]);
 
   // 16-Exam Practice & Model Test (`/academy/quiz` + `/academy/quiz/count`)
   const [catalogExams, setCatalogExams] = useState<{ exam_id: string; name_bn: string; name_en: string }[]>([]);
@@ -555,6 +641,7 @@ export function QuizScreen({
       if (dq) {
         setDaily(dq);
         if (dq.alreadyCompleted && dq.myAttempt) setDailyRes(dq.myAttempt);
+        if (Array.isArray(dq.questions)) void persistCloudQuestions(dq.questions);
       }
       if (lbData) {
         setLb({
@@ -563,7 +650,10 @@ export function QuizScreen({
           totalParticipants: lbData.totalParticipants || 0,
         });
       }
-      if (caData) setCaPack(caData);
+      if (caData) {
+        setCaPack(caData);
+        if (Array.isArray(caData.questions)) void persistCloudQuestions(caData.questions);
+      }
     } finally {
       setDailyLoading(false);
     }
@@ -620,6 +710,7 @@ export function QuizScreen({
         }),
       });
       setAttemptSession(finished);
+      if (Array.isArray(finished?.questions)) void persistCloudQuestions(finished.questions);
     } catch (e) {
       Alert.alert('Submit', e instanceof Error ? e.message : 'Could not submit');
     } finally {
@@ -668,13 +759,258 @@ export function QuizScreen({
   ];
   const examList = catalogExams.length ? catalogExams : fallbackExams;
 
+  const savedTopicBest = topicBestMap[activeTopicKey] || null;
+  const previewMerit = buildTopicMeritList({
+    topicKey: activeTopicKey,
+    totalMarks: parsedMegaCount,
+    liveParticipants: lb.leaderboard,
+    userResult: savedTopicBest
+      ? {
+          userName,
+          marks: Number(((savedTopicBest.marks / Math.max(1, savedTopicBest.total)) * parsedMegaCount).toFixed(2)),
+          accuracyPct: savedTopicBest.accuracyPct,
+          timeSec: savedTopicBest.timeSec,
+        }
+      : null,
+  });
+
+  const liveAnsweredCount = Object.keys(megaAns).length;
+  const liveBookmarkCount = Object.values(megaBookmarked).filter(Boolean).length;
+  const liveTotalQ = Math.max(1, megaItems.length);
+  const liveAnsweredPct = Math.round((liveAnsweredCount / liveTotalQ) * 100);
+  const liveRemSec = megaDurationSec > 0 ? Math.max(0, megaDurationSec - megaElapsedSec) : megaElapsedSec;
+  const liveMm = Math.floor(liveRemSec / 60);
+  const liveSs = liveRemSec % 60;
+  const liveTimeStr = `${liveMm < 10 ? '০' : ''}${bnNum(liveMm, 'bn')}:${liveSs < 10 ? '০' : ''}${bnNum(liveSs, 'bn')}`;
+  const isUrgentTime = megaDurationSec > 0 && !megaSubmitted && liveRemSec <= 60;
+
   return (
-    <KeyboardSafeScroll style={[styles.wrap, { backgroundColor: theme.bg }]} contentContainerStyle={styles.scroll}>
+    <View style={[styles.wrap, { backgroundColor: theme.bg }]}>
+      {/* PINNED LIVE-MCQ STYLE STICKY OMR HEADER (Always visible while taking exam!) */}
+      {subTab === 'mega' && megaExamActive && (
+        <View
+          style={{
+            backgroundColor: '#0B1120',
+            borderBottomWidth: 1,
+            borderBottomColor: '#1E293B',
+            paddingHorizontal: 12,
+            paddingTop: 9,
+            paddingBottom: 8,
+            elevation: 6,
+          }}
+        >
+          {/* Row 1: Exit | Live Timer | Answered Pill | 1-Tap Submit */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7 }}>
+            <PressScale
+              onPress={() => setMegaExamActive(false)}
+              style={{
+                backgroundColor: 'rgba(255,255,255,0.11)',
+                paddingHorizontal: 9,
+                paddingVertical: 6,
+                borderRadius: 10,
+              }}
+            >
+              <Text style={{ color: '#E2E8F0', fontSize: 11.5, fontWeight: '800' }}>← বের হন</Text>
+            </PressScale>
+
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                backgroundColor: isUrgentTime ? 'rgba(239,68,68,0.28)' : 'rgba(16,185,129,0.18)',
+                borderWidth: 1,
+                borderColor: isUrgentTime ? '#EF4444' : 'rgba(52,211,153,0.4)',
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 11,
+              }}
+            >
+              <BlinkingDot size={6} color={isUrgentTime ? '#F87171' : '#34D399'} urgent={isUrgentTime} />
+              <Text style={{ color: isUrgentTime ? '#FECACA' : '#6EE7B7', fontSize: 12.5, fontWeight: '900' }}>
+                ⏱ {liveTimeStr}
+              </Text>
+            </View>
+
+            <View
+              style={{
+                backgroundColor: 'rgba(56,189,248,0.15)',
+                paddingHorizontal: 9,
+                paddingVertical: 5,
+                borderRadius: 10,
+              }}
+            >
+              <Text style={{ color: '#BAE6FD', fontSize: 11.5, fontWeight: '900' }}>
+                দাগানো {bnNum(liveAnsweredCount, 'bn')}/{bnNum(megaItems.length, 'bn')}
+              </Text>
+            </View>
+
+            {!megaSubmitted ? (
+              <PressScale
+                onPress={() => finalizeMegaSubmission(megaItems, megaAns, megaElapsedSec)}
+                style={{
+                  backgroundColor: '#16A34A',
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 10,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900' }}>সাবমিট ✓</Text>
+              </PressScale>
+            ) : (
+              <PressScale
+                onPress={launchCustomMegaExam}
+                style={{
+                  backgroundColor: '#2563EB',
+                  paddingHorizontal: 11,
+                  paddingVertical: 6,
+                  borderRadius: 10,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '900' }}>নতুন সেট ↻</Text>
+              </PressScale>
+            )}
+          </View>
+
+          {/* Progress Strip */}
+          <View style={{ marginTop: 6 }}>
+            <AnimatedBar percent={liveAnsweredPct} color="#34D399" track="rgba(255,255,255,0.13)" />
+          </View>
+
+          {/* Row 2: Handy Horizontal OMR Question Palette (Tap any question circle to jump/focus!) */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ marginTop: 7 }}
+            contentContainerStyle={{ gap: 6, paddingRight: 8 }}
+          >
+            <Pressable
+              onPress={() => setMegaFocusIndex(null)}
+              style={{
+                paddingHorizontal: 9,
+                height: 27,
+                borderRadius: 14,
+                backgroundColor: megaFocusIndex === null ? '#3B82F6' : '#1E293B',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>সব পাতা</Text>
+            </Pressable>
+            {megaItems.map((qItem, idx) => {
+              const p = megaAns[qItem.id];
+              const isAns = p !== undefined;
+              const isBk = Boolean(megaBookmarked[qItem.id]);
+              const isFocused = megaFocusIndex === idx;
+              let bg = '#1E293B';
+              let fg = '#CBD5E1';
+              let bd = '#334155';
+              if (megaSubmitted) {
+                if (p === qItem.correctIndex) {
+                  bg = '#059669';
+                  fg = '#FFFFFF';
+                  bd = '#10B981';
+                } else if (isAns) {
+                  bg = '#DC2626';
+                  fg = '#FFFFFF';
+                  bd = '#F87171';
+                } else {
+                  bg = '#334155';
+                  fg = '#FCD34D';
+                  bd = '#F59E0B';
+                }
+              } else if (isAns) {
+                bg = '#0F766E';
+                fg = '#FFFFFF';
+                bd = '#2DD4BF';
+              } else if (isBk) {
+                bg = '#78350F';
+                fg = '#FDE68A';
+                bd = '#F59E0B';
+              }
+              return (
+                <Pressable
+                  key={qItem.id}
+                  onPress={() => setMegaFocusIndex(isFocused ? null : idx)}
+                  style={{
+                    minWidth: 28,
+                    height: 27,
+                    paddingHorizontal: 6,
+                    borderRadius: 14,
+                    backgroundColor: bg,
+                    borderWidth: isFocused ? 2 : 1,
+                    borderColor: isFocused ? '#FFFFFF' : bd,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={{ color: fg, fontSize: 11, fontWeight: '900' }}>{bnNum(idx + 1, 'bn')}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Row 3: Handy Live Filter Pills + OMR Lock Switch */}
+          {!megaSubmitted && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 7, gap: 6 }}>
+              <View style={{ flexDirection: 'row', gap: 5 }}>
+                {(
+                  [
+                    ['all', `সব (${bnNum(megaItems.length, 'bn')})`],
+                    ['unanswered', `বাকি (${bnNum(megaItems.length - liveAnsweredCount, 'bn')})`],
+                    ['bookmarked', `★ (${bnNum(liveBookmarkCount, 'bn')})`],
+                  ] as const
+                ).map(([fid, label]) => {
+                  const on = megaLiveFilter === fid;
+                  return (
+                    <Pressable
+                      key={fid}
+                      onPress={() => {
+                        setMegaFocusIndex(null);
+                        setMegaLiveFilter(fid);
+                      }}
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 4,
+                        borderRadius: 8,
+                        backgroundColor: on ? '#2563EB' : '#1E293B',
+                      }}
+                    >
+                      <Text style={{ color: on ? '#FFFFFF' : '#94A3B8', fontSize: 11, fontWeight: '800' }}>
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Pressable
+                onPress={() => setMegaOmrLock((v) => !v)}
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 8,
+                  backgroundColor: megaOmrLock ? 'rgba(245,158,11,0.18)' : '#1E293B',
+                  borderWidth: 1,
+                  borderColor: megaOmrLock ? '#F59E0B' : '#334155',
+                }}
+              >
+                <Text style={{ color: megaOmrLock ? '#FCD34D' : '#94A3B8', fontSize: 10.5, fontWeight: '800' }}>
+                  {megaOmrLock ? '🔒 OMR লক' : '🔓 পরিবর্তন সচল'}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+      )}
+
+      <KeyboardSafeScroll style={{ flex: 1 }} contentContainerStyle={styles.scroll}>
       {/* Sub-navigation tabs */}
       {!megaExamActive && (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
         {([
-          ['mega', 'টপিকভিত্তিক কাস্টম পরীক্ষা', 'Topic-Wise Custom Exam'],
+          ['mega', 'Live MCQ কাস্টম পরীক্ষা', 'Live MCQ Exam'],
+          ['recent_pdf', 'সাম্প্রতিক প্রশ্ন PDF', 'Recent Exam PDFs'],
           ['daily', 'আজকের লাইভ কুইজ', 'Daily Live Quiz'],
           ['practice', 'কোর্স মডেল টেস্ট', 'Course Syllabus Quiz'],
           ['ca', 'কারেন্ট অ্যাফেয়ার্স', 'Current Affairs'],
@@ -703,6 +1039,74 @@ export function QuizScreen({
       </ScrollView>
       )}
 
+      {/* RECENT RECRUITMENT EXAM QUESTION PAPER & SOLUTION PDFs SUB-TAB */}
+      {subTab === 'recent_pdf' && !megaExamActive && (
+        <View style={{ gap: 11 }}>
+          <GradientBox colors={['#090D22', '#1E1B4B', '#1D4ED8']} style={{ borderRadius: 22, padding: 16 }}>
+            <FloatingOrb size={130} color="#38BDF8" top={-40} right={-30} opacity={0.28} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 6 }}>
+              <FileText size={16} color="#7DD3FC" />
+              <Text style={{ color: '#BAE6FD', fontSize: 11.5, fontWeight: '900' }}>
+                সাম্প্রতিক পরীক্ষার প্রশ্নপত্র ও সমাধান PDF আর্কাইভ
+              </Text>
+            </View>
+            <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: '900', lineHeight: 25 }}>
+              অনুষ্ঠিত নিয়োগ পরীক্ষার প্রশ্ন ও ব্যাখ্যাসহ PDF
+            </Text>
+            <Text style={{ color: '#CBD5E1', fontSize: 12, marginTop: 4, lineHeight: 18 }}>
+              নতুন কোনো নিয়োগ পরীক্ষা অনুষ্ঠিত হলেই নোটিফিকেশনের মাধ্যমে পিডিএফ প্রশ্নপত্র ও নির্ভুল সমাধান এখানে যুক্ত হয়। অ্যাপের ভেতরেই জুম করে পড়ুন।
+            </Text>
+          </GradientBox>
+
+          {RECENT_EXAM_PDF_CATALOG.map((rec, idx) => (
+            <Reveal key={rec.id} index={idx} distance={14} duration={360}>
+              <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 0 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 11 }}>
+                  <View
+                    style={{
+                      width: 42,
+                      height: 42,
+                      borderRadius: 13,
+                      backgroundColor: theme.primarySoft,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <FileText size={20} color={theme.primary} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitle, { color: theme.text, lineHeight: 21 }]}>{rec.titleBn}</Text>
+                    <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800', marginTop: 3 }}>
+                      {rec.orgBn}
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 3 }}>
+                      📅 {rec.examDateBn} · ⏱ {rec.durationBn}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={{ color: theme.textSub, fontSize: 12, marginTop: 8, lineHeight: 18 }}>
+                  {rec.summaryBn}
+                </Text>
+
+                <PressScale
+                  onPress={() =>
+                    setPdfDocTarget({
+                      title: rec.titleBn,
+                      examPaper: materializeRecentExamPdf(rec.id),
+                    })
+                  }
+                  style={[styles.primaryBtn, { backgroundColor: theme.primary, marginTop: 11 }]}
+                >
+                  <BookOpen size={15} color="#FFFFFF" />
+                  <Text style={styles.primaryBtnText}>অ্যাপেই প্রশ্ন ও সমাধান PDF পড়ুন</Text>
+                </PressScale>
+              </View>
+            </Reveal>
+          ))}
+        </View>
+      )}
+
       {/* 0. TOPIC-WISE CUSTOM TIMED EXAM STUDIO & LIVE EXAM HALL */}
       {subTab === 'mega' && !megaExamActive && (
         <View style={{ gap: 12 }}>
@@ -712,7 +1116,9 @@ export function QuizScreen({
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.13)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 14 }}>
                   <BlinkingDot size={6} color="#34D399" urgent={false} />
-                  <Text style={{ color: '#A7F3D0', fontSize: 11, fontWeight: '800' }}>স্মার্ট এক্সাম স্টুডিও</Text>
+                  <Text style={{ color: '#A7F3D0', fontSize: 11, fontWeight: '800' }}>
+                    Live MCQ স্টুডিও {cloudAddedCount > 0 ? `· +${bnNum(cloudAddedCount, 'bn')} লাইভ সিঙ্ক` : '· অটো আপডেট'}
+                  </Text>
                 </View>
                 <View style={{ backgroundColor: 'rgba(56,189,248,0.2)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
                   <CountUp
@@ -723,10 +1129,10 @@ export function QuizScreen({
                 </View>
               </View>
               <Text style={{ color: '#FFFFFF', fontSize: 19, fontWeight: '900', lineHeight: 26 }}>
-                বিষয় ও টপিকভিত্তিক কাস্টম পরীক্ষা
+                Live MCQ ধাঁচে টপিকভিত্তিক OMR পরীক্ষা
               </Text>
               <Text style={{ color: '#CBD5E1', fontSize: 12, marginTop: 4, lineHeight: 18 }}>
-                আপনার পছন্দের বিষয়, নির্দিষ্ট টপিকসমূহ, প্রশ্ন সংখ্যা ও সময় নির্ধারণ করে মনোযোগের সাথে পরীক্ষা দিন।
+                ১ কোটি ৭ লক্ষ+ যাচাইকৃত ও নিয়মিত স্বয়ংক্রিয়ভাবে যুক্ত হওয়া প্রশ্নব্যাংক থেকে যেকোনো বিষয় ও টপিকে মেধাতালিকাসহ পরীক্ষা দিন।
               </Text>
             </GradientBox>
           </Reveal>
@@ -1094,30 +1500,99 @@ export function QuizScreen({
                 paddingVertical: 15,
                 borderRadius: 16,
                 overflow: 'hidden',
-                marginBottom: 14,
+                marginBottom: 4,
               },
             ]}
           >
             <ShimmerSweep width={360} />
             <Trophy size={17} color="#FFFFFF" />
             <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 15 }}>
-              পরীক্ষা শুরু করুন ({bnNum(parsedMegaCount, 'bn')}টি MCQ ·{' '}
+              Live OMR পরীক্ষা শুরু করুন ({bnNum(parsedMegaCount, 'bn')}টি MCQ ·{' '}
               {parsedMegaMinutes > 0 ? `${bnNum(parsedMegaMinutes, 'bn')} মিনিট` : 'ফ্রি সময়'})
             </Text>
           </PressScale>
+
+          {/* Topic-Wise Top Scorers Preview Board right on the selected Topic/Subject */}
+          <Reveal delay={180} distance={14}>
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 14 }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                  <Trophy size={17} color="#F59E0B" />
+                  <Text style={[styles.cardTitle, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                    এই টপিকে টপ স্কোরার: {activeScopeTitleBn}
+                  </Text>
+                </View>
+                <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '800' }}>
+                  {bnNum(previewMerit.totalExaminees, 'bn')} জন পরীক্ষার্থী
+                </Text>
+              </View>
+
+              {savedTopicBest && (
+                <View
+                  style={{
+                    backgroundColor: theme.successBg,
+                    borderRadius: 11,
+                    paddingHorizontal: 11,
+                    paddingVertical: 7,
+                    marginBottom: 9,
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ color: theme.success, fontSize: 12, fontWeight: '900' }}>
+                    ★ আপনার সেরা রেকর্ড: {bnNum(savedTopicBest.marks, 'bn')}/{bnNum(savedTopicBest.total, 'bn')} ({bnNum(savedTopicBest.accuracyPct, 'bn')}%)
+                  </Text>
+                  {previewMerit.myRank && (
+                    <Text style={{ color: theme.success, fontSize: 12, fontWeight: '900' }}>
+                      মেধাক্রম #{bnNum(previewMerit.myRank, 'bn')}
+                    </Text>
+                  )}
+                </View>
+              )}
+
+              {previewMerit.toppers.slice(0, 5).map((tp) => {
+                const medal = tp.rank === 1 ? '🥇' : tp.rank === 2 ? '🥈' : tp.rank === 3 ? '🥉' : `#${bnNum(tp.rank, 'bn')}`;
+                return (
+                  <View
+                    key={`${tp.rank}-${tp.name}`}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      paddingVertical: 8,
+                      paddingHorizontal: tp.isCurrentUser ? 9 : 2,
+                      borderRadius: 10,
+                      backgroundColor: tp.isCurrentUser ? theme.primarySoft : 'transparent',
+                      borderTopWidth: tp.rank === 1 ? 0 : 1,
+                      borderTopColor: theme.border,
+                    }}
+                  >
+                    <Text style={{ width: 32, fontSize: 13, fontWeight: '900', color: tp.rank <= 3 ? '#F59E0B' : theme.textMuted }}>
+                      {medal}
+                    </Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: tp.isCurrentUser ? theme.primary : theme.text, fontSize: 13, fontWeight: '800' }}>
+                        {tp.name}
+                      </Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                        {tp.district} · নির্ভুলতা {bnNum(tp.accuracyPct, 'bn')}% · ⏱ {bnNum(tp.timeSec, 'bn')} সে.
+                      </Text>
+                    </View>
+                    <Text style={{ color: theme.primary, fontSize: 13, fontWeight: '900' }}>
+                      {bnNum(tp.marks, 'bn')}/{bnNum(tp.totalMarks, 'bn')}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </Reveal>
         </View>
       )}
 
-      {/* FOCUSED LIVE EXAM HALL VIEW */}
+      {/* FOCUSED LIVE-MCQ HANDY OMR EXAM HALL VIEW */}
       {subTab === 'mega' && megaExamActive && (() => {
         const answeredCount = Object.keys(megaAns).length;
         const totalQ = Math.max(1, megaItems.length);
-        const answeredPct = Math.round((answeredCount / totalQ) * 100);
-        const remSec = megaDurationSec > 0 ? Math.max(0, megaDurationSec - megaElapsedSec) : megaElapsedSec;
-        const mm = Math.floor(remSec / 60);
-        const ss = remSec % 60;
-        const timeStr = `${mm < 10 ? '০' : ''}${bnNum(mm, 'bn')}:${ss < 10 ? '০' : ''}${bnNum(ss, 'bn')}`;
-        const isUrgentTime = megaDurationSec > 0 && !megaSubmitted && remSec <= 60;
 
         let right = 0;
         let wrong = 0;
@@ -1127,90 +1602,255 @@ export function QuizScreen({
           if (p === q.correctIndex) right++;
           else wrong++;
         }
+        const blankCount = megaItems.length - right - wrong;
         const netMarks = Number((right - (megaMode === 'test' ? wrong * megaPenalty : 0)).toFixed(2));
         const accuracy = Math.round((right / totalQ) * 100);
 
-        const visibleQuestions =
-          megaSubmitted && megaReviewFilter === 'mistakes'
-            ? megaItems.filter((q) => megaAns[q.id] !== q.correctIndex)
-            : megaItems;
+        const resultMerit = megaSubmitted
+          ? buildTopicMeritList({
+              topicKey: activeTopicKey,
+              totalMarks: megaItems.length,
+              liveParticipants: lb.leaderboard,
+              userResult: {
+                userName,
+                marks: netMarks,
+                accuracyPct: accuracy,
+                timeSec: Math.max(1, megaElapsedSec),
+              },
+            })
+          : null;
+
+        let visibleQuestions = megaItems;
+        if (megaFocusIndex !== null && megaItems[megaFocusIndex]) {
+          visibleQuestions = [megaItems[megaFocusIndex]];
+        } else if (megaSubmitted) {
+          if (megaReviewFilter === 'mistakes') {
+            visibleQuestions = megaItems.filter((q) => megaAns[q.id] !== q.correctIndex);
+          } else if (megaReviewFilter === 'bookmarked') {
+            visibleQuestions = megaItems.filter((q) => megaBookmarked[q.id]);
+          }
+        } else {
+          if (megaLiveFilter === 'unanswered') {
+            visibleQuestions = megaItems.filter((q) => megaAns[q.id] === undefined);
+          } else if (megaLiveFilter === 'bookmarked') {
+            visibleQuestions = megaItems.filter((q) => megaBookmarked[q.id]);
+          }
+        }
 
         return (
           <View style={{ gap: 11 }}>
-            {/* Live Exam Telemetry Top Card */}
-            <GradientBox colors={['#090D22', '#1E1B4B', '#312E81']} style={{ borderRadius: 20, padding: 14 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <PressScale
-                  onPress={() => setMegaExamActive(false)}
-                  style={{
-                    backgroundColor: 'rgba(255,255,255,0.14)',
-                    paddingHorizontal: 11,
-                    paddingVertical: 6,
-                    borderRadius: 11,
-                  }}
-                >
-                  <Text style={{ color: '#E0F2FE', fontSize: 12, fontWeight: '800' }}>← সেটআপ পরিবর্তন</Text>
-                </PressScale>
-
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 6,
-                    backgroundColor: isUrgentTime ? 'rgba(239,68,68,0.28)' : 'rgba(255,255,255,0.14)',
-                    paddingHorizontal: 11,
-                    paddingVertical: 6,
-                    borderRadius: 12,
-                  }}
-                >
-                  {isUrgentTime && <BlinkingDot size={7} color="#F87171" />}
-                  <Text style={{ color: isUrgentTime ? '#FECACA' : '#6EE7B7', fontSize: 13, fontWeight: '900' }}>
-                    ⏱ {megaDurationSec > 0 ? `বাকি ${timeStr}` : `সময় ${timeStr}`}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 }}>
-                <Text style={{ color: '#CBD5E1', fontSize: 12, fontWeight: '700' }}>
-                  {activeMegaSubjectObj ? activeMegaSubjectObj.titleBn : 'পূর্ণ মডেল পরীক্ষা'}
-                </Text>
-                <Text style={{ color: '#A5F3FC', fontSize: 12, fontWeight: '900' }}>
-                  উত্তর দিয়েছেন {bnNum(answeredCount, 'bn')} / {bnNum(megaItems.length, 'bn')}
-                </Text>
-              </View>
-              <AnimatedBar percent={answeredPct} color="#34D399" track="rgba(255,255,255,0.16)" />
-            </GradientBox>
-
-            {/* Scorecard Summary after Submission */}
-            {megaSubmitted && (
+            {/* Live MCQ Result Scorecard + Per-Topic Merit List & Top Scorers Podium */}
+            {megaSubmitted && resultMerit && (
               <Reveal distance={14}>
-                <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.success, borderWidth: 1.5, marginBottom: 0 }]}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                    <Award size={24} color={theme.success} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: theme.success, fontWeight: '900', fontSize: 18 }}>
-                        প্রাপ্ত নম্বর: {bnNum(netMarks, 'bn')} / {bnNum(megaItems.length, 'bn')}
+                <View style={{ gap: 11 }}>
+                  <GradientBox colors={['#062E22', '#064E3B', '#0F766E']} style={{ borderRadius: 22, padding: 16 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Award size={24} color="#6EE7B7" />
+                        <View>
+                          <Text style={{ color: '#A7F3D0', fontSize: 11.5, fontWeight: '800' }}>
+                            {activeScopeTitleBn} — চূড়ান্ত ফলাফল
+                          </Text>
+                          <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 21 }}>
+                            নম্বর: {bnNum(netMarks, 'bn')} / {bnNum(megaItems.length, 'bn')}
+                          </Text>
+                        </View>
+                      </View>
+                      {resultMerit.myRank && (
+                        <View
+                          style={{
+                            backgroundColor: 'rgba(255,255,255,0.16)',
+                            paddingHorizontal: 12,
+                            paddingVertical: 7,
+                            borderRadius: 14,
+                            alignItems: 'center',
+                          }}
+                        >
+                          <Text style={{ color: '#FDE68A', fontSize: 10.5, fontWeight: '800' }}>আপনার মেধাক্রম</Text>
+                          <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '900' }}>
+                            #{bnNum(resultMerit.myRank, 'bn')}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+
+                    {/* 4-Pill OMR Summary Breakdown */}
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        backgroundColor: 'rgba(0,0,0,0.24)',
+                        borderRadius: 14,
+                        paddingVertical: 9,
+                        paddingHorizontal: 6,
+                        marginTop: 12,
+                      }}
+                    >
+                      {[
+                        ['সঠিক', bnNum(right, 'bn'), '#6EE7B7'],
+                        ['ভুল', bnNum(wrong, 'bn'), '#FCA5A5'],
+                        ['ফাঁকা', bnNum(blankCount, 'bn'), '#FDE68A'],
+                        ['নির্ভুলতা', `${bnNum(accuracy, 'bn')}%`, '#BAE6FD'],
+                      ].map(([lbl, val, col], i) => (
+                        <View key={String(lbl)} style={{ flex: 1, alignItems: 'center', borderLeftWidth: i === 0 ? 0 : 1, borderLeftColor: 'rgba(255,255,255,0.14)' }}>
+                          <Text style={{ color: String(col), fontSize: 15, fontWeight: '900' }}>{val}</Text>
+                          <Text style={{ color: '#D1FAE5', fontSize: 10.5, fontWeight: '700' }}>{lbl}</Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    {/* 1-Tap Open This Question Paper as Printable PDF */}
+                    <PressScale
+                      onPress={() =>
+                        setPdfDocTarget({
+                          title: `${activeScopeTitleBn} — প্রশ্ন ও সমাধান PDF`,
+                          examPaper: {
+                            id: `session_${Date.now()}`,
+                            titleBn: `${activeScopeTitleBn} — প্রশ্নপত্র ও ব্যাখ্যাসহ সমাধান PDF`,
+                            orgBn: 'JobMama Live MCQ এক্সাম হল',
+                            examDateBn: 'আজকের অনুষ্ঠিত মক টেস্ট',
+                            totalMarksBn: `${bnNum(megaItems.length, 'bn')} নম্বর`,
+                            durationBn: `${bnNum(Math.max(1, Math.ceil(megaElapsedSec / 60)), 'bn')} মিনিট`,
+                            summaryBn: `আপনার প্রাপ্ত নম্বর: ${bnNum(netMarks, 'bn')}/${bnNum(megaItems.length, 'bn')} (মেধাক্রম #${bnNum(resultMerit.myRank || 1, 'bn')})। নিচে প্রতিটি প্রশ্নের সঠিক উত্তর ও ব্যাখ্যা সংযুক্ত করা হলো।`,
+                            questions: megaItems.map((m) => ({
+                              q: m.questionBn,
+                              options: m.options,
+                              correctIndex: m.correctIndex,
+                              explanation: m.explanationBn,
+                              subject: m.topicTitleBn,
+                            })),
+                          },
+                        })
+                      }
+                      style={{
+                        marginTop: 11,
+                        backgroundColor: '#FFFFFF',
+                        borderRadius: 12,
+                        paddingVertical: 10,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 7,
+                      }}
+                    >
+                      <FileText size={15} color="#064E3B" />
+                      <Text style={{ color: '#064E3B', fontSize: 12.5, fontWeight: '900' }}>
+                        এই পরীক্ষার সম্পূর্ণ প্রশ্ন ও সমাধান PDF আকারে দেখুন
                       </Text>
-                      <Text style={{ color: theme.textSub, fontSize: 12.5, marginTop: 2 }}>
-                        নির্ভুলতা {bnNum(accuracy, 'bn')}% · সঠিক {bnNum(right, 'bn')} · ভুল {bnNum(wrong, 'bn')} · ফাঁকা{' '}
-                        {bnNum(megaItems.length - right - wrong, 'bn')}
+                    </PressScale>
+                  </GradientBox>
+
+                  {/* PER-TOPIC TOP SCORERS / MERIT LIST CARD */}
+                  <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.primary, borderWidth: 1.3, marginBottom: 0 }]}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                        <Trophy size={18} color="#F59E0B" />
+                        <Text style={{ color: theme.text, fontSize: 14.5, fontWeight: '900', flex: 1 }}>
+                          এই টপিকে যারা টপে আছেন (মেধাতালিকা)
+                        </Text>
+                      </View>
+                      <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '800' }}>
+                        মোট {bnNum(resultMerit.totalExaminees, 'bn')} জন
                       </Text>
                     </View>
+
+                    {/* Top 3 Podium Badges */}
+                    <View style={{ flexDirection: 'row', gap: 7, marginBottom: 10 }}>
+                      {resultMerit.toppers.slice(0, 3).map((tp, idx) => {
+                        const medal = idx === 0 ? '🥇 #১' : idx === 1 ? '🥈 #২' : '🥉 #৩';
+                        return (
+                          <View
+                            key={`pod-${idx}`}
+                            style={{
+                              flex: 1,
+                              backgroundColor: tp.isCurrentUser ? theme.successBg : theme.inputBg,
+                              borderWidth: 1,
+                              borderColor: idx === 0 ? '#F59E0B' : theme.border,
+                              borderRadius: 13,
+                              padding: 9,
+                              alignItems: 'center',
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: '#D97706' }}>{medal}</Text>
+                            <Text
+                              style={{ color: theme.text, fontSize: 11.5, fontWeight: '800', marginTop: 3, textAlign: 'center' }}
+                              numberOfLines={1}
+                            >
+                              {tp.name}
+                            </Text>
+                            <Text style={{ color: theme.primary, fontSize: 12.5, fontWeight: '900', marginTop: 2 }}>
+                              {bnNum(tp.marks, 'bn')}/{bnNum(tp.totalMarks, 'bn')}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+
+                    {/* Full Topper Rows */}
+                    {resultMerit.toppers.map((tp) => (
+                      <View
+                        key={`row-${tp.rank}-${tp.name}`}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          paddingVertical: 8,
+                          paddingHorizontal: tp.isCurrentUser ? 10 : 4,
+                          borderRadius: 10,
+                          backgroundColor: tp.isCurrentUser ? theme.successBg : 'transparent',
+                          borderTopWidth: 1,
+                          borderTopColor: theme.border,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            width: 34,
+                            fontSize: 12.5,
+                            fontWeight: '900',
+                            color: tp.isCurrentUser ? theme.success : tp.rank <= 3 ? '#D97706' : theme.textMuted,
+                          }}
+                        >
+                          #{bnNum(tp.rank, 'bn')}
+                        </Text>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={{
+                              color: tp.isCurrentUser ? theme.success : theme.text,
+                              fontSize: 13,
+                              fontWeight: tp.isCurrentUser ? '900' : '700',
+                            }}
+                          >
+                            {tp.name}
+                          </Text>
+                          <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                            {tp.district} · নির্ভুলতা {bnNum(tp.accuracyPct, 'bn')}% · সময় {bnNum(tp.timeSec, 'bn')} সে.
+                          </Text>
+                        </View>
+                        <Text
+                          style={{
+                            color: tp.isCurrentUser ? theme.success : theme.primary,
+                            fontSize: 13.5,
+                            fontWeight: '900',
+                          }}
+                        >
+                          {bnNum(tp.marks, 'bn')}
+                        </Text>
+                      </View>
+                    ))}
                   </View>
 
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                  {/* Review Filter Strip */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
                     <PressScale
                       onPress={() => setMegaReviewFilter('all')}
                       style={[
                         styles.subTabBtn,
                         {
-                          backgroundColor: megaReviewFilter === 'all' ? theme.primarySoft : theme.inputBg,
+                          backgroundColor: megaReviewFilter === 'all' ? theme.primarySoft : theme.card,
                           borderColor: megaReviewFilter === 'all' ? theme.primary : theme.border,
                         },
                       ]}
                     >
                       <Text style={{ color: megaReviewFilter === 'all' ? theme.primary : theme.textSub, fontSize: 12, fontWeight: '800' }}>
-                        সব উত্তর দেখুন
+                        সব উত্তর ({bnNum(megaItems.length, 'bn')})
                       </Text>
                     </PressScale>
                     <PressScale
@@ -1218,7 +1858,7 @@ export function QuizScreen({
                       style={[
                         styles.subTabBtn,
                         {
-                          backgroundColor: megaReviewFilter === 'mistakes' ? theme.dangerBg : theme.inputBg,
+                          backgroundColor: megaReviewFilter === 'mistakes' ? theme.dangerBg : theme.card,
                           borderColor: megaReviewFilter === 'mistakes' ? theme.danger : theme.border,
                         },
                       ]}
@@ -1228,40 +1868,132 @@ export function QuizScreen({
                       </Text>
                     </PressScale>
                     <PressScale
-                      onPress={launchCustomMegaExam}
+                      onPress={() => setMegaReviewFilter('bookmarked')}
                       style={[
                         styles.subTabBtn,
-                        { backgroundColor: theme.primary, borderColor: theme.primary },
+                        {
+                          backgroundColor: megaReviewFilter === 'bookmarked' ? theme.warningBg : theme.card,
+                          borderColor: megaReviewFilter === 'bookmarked' ? theme.warning : theme.border,
+                        },
                       ]}
                     >
-                      <RefreshCw size={13} color="#FFFFFF" />
-                      <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>নতুন সেট</Text>
+                      <Text style={{ color: megaReviewFilter === 'bookmarked' ? theme.warning : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                        ★ বুকমার্ক ({bnNum(liveBookmarkCount, 'bn')})
+                      </Text>
                     </PressScale>
                   </View>
                 </View>
               </Reveal>
             )}
 
-            {/* Question Paper Cards */}
+            {/* Single-Question Focus Navigation Banner when user taps a circle in OMR Palette */}
+            {megaFocusIndex !== null && megaItems[megaFocusIndex] && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: theme.primarySoft,
+                  borderRadius: 13,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                }}
+              >
+                <Pressable
+                  disabled={megaFocusIndex <= 0}
+                  onPress={() => setMegaFocusIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
+                  style={{ opacity: megaFocusIndex <= 0 ? 0.35 : 1 }}
+                >
+                  <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 12.5 }}>◀ আগের প্রশ্ন</Text>
+                </Pressable>
+                <Pressable onPress={() => setMegaFocusIndex(null)}>
+                  <Text style={{ color: theme.text, fontWeight: '900', fontSize: 12 }}>
+                    প্রশ্ন {bnNum(megaFocusIndex + 1, 'bn')}/{bnNum(megaItems.length, 'bn')} (সব দেখুন)
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={megaFocusIndex >= megaItems.length - 1}
+                  onPress={() => setMegaFocusIndex((i) => (i !== null && i < megaItems.length - 1 ? i + 1 : i))}
+                  style={{ opacity: megaFocusIndex >= megaItems.length - 1 ? 0.35 : 1 }}
+                >
+                  <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 12.5 }}>পরের প্রশ্ন ▶</Text>
+                </Pressable>
+              </View>
+            )}
+
+            {/* Authentic Live-MCQ Handy OMR Question Cards */}
             {visibleQuestions.map((q) => {
               const origIdx = megaItems.findIndex((item) => item.id === q.id);
               const picked = megaAns[q.id];
+              const isBk = Boolean(megaBookmarked[q.id]);
               const reveal = megaSubmitted || (megaMode === 'practice' && picked !== undefined);
-              const locked = megaSubmitted || (megaMode === 'practice' && picked !== undefined);
+              const locked =
+                megaSubmitted ||
+                (megaMode === 'practice' && picked !== undefined) ||
+                (megaOmrLock && picked !== undefined);
               const bnLetters = ['ক', 'খ', 'গ', 'ঘ'];
 
               return (
-                <Reveal key={q.id} index={origIdx % 5} distance={14} duration={380}>
-                  <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 0 }]}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 7 }}>
-                      <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700' }}>{q.topicTitleBn}</Text>
-                      <View style={{ backgroundColor: theme.primarySoft, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
-                        <Text style={{ color: theme.primary, fontSize: 10.5, fontWeight: '800' }}>📌 {q.sourceLabel}</Text>
+                <Reveal key={q.id} index={origIdx % 5} distance={12} duration={320}>
+                  <View
+                    style={[
+                      styles.card,
+                      {
+                        backgroundColor: theme.card,
+                        borderColor: picked !== undefined && !megaSubmitted ? theme.primary : theme.border,
+                        borderWidth: picked !== undefined && !megaSubmitted ? 1.3 : 1,
+                        marginBottom: 0,
+                      },
+                    ]}
+                  >
+                    {/* Card Header: Q Number Pill + Topic + Source Tag + Star Bookmark */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 8 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                        <View
+                          style={{
+                            backgroundColor: picked !== undefined ? '#0F172A' : theme.chipBg,
+                            paddingHorizontal: 9,
+                            paddingVertical: 3,
+                            borderRadius: 8,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: picked !== undefined ? '#FFFFFF' : theme.text,
+                              fontSize: 11.5,
+                              fontWeight: '900',
+                            }}
+                          >
+                            প্রশ্ন {bnNum(origIdx + 1, 'bn')}
+                          </Text>
+                        </View>
+                        <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+                          {q.topicTitleBn}
+                        </Text>
                       </View>
+
+                      <Pressable
+                        onPress={() => toggleMegaBookmark(q.id)}
+                        hitSlop={8}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 8,
+                          backgroundColor: isBk ? theme.warningBg : theme.chipBg,
+                        }}
+                      >
+                        <Text style={{ color: isBk ? '#D97706' : theme.textMuted, fontSize: 12, fontWeight: '900' }}>
+                          {isBk ? '★ বুকমার্কড' : '☆ সেভ'}
+                        </Text>
+                      </Pressable>
                     </View>
 
-                    <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 11, lineHeight: 22 }]}>
-                      {bnNum(origIdx + 1, 'bn')}. {q.questionBn}
+                    <View style={{ alignSelf: 'flex-start', backgroundColor: theme.primarySoft, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7, marginBottom: 8 }}>
+                      <Text style={{ color: theme.primary, fontSize: 10.5, fontWeight: '800' }}>📌 {q.sourceLabel}</Text>
+                    </View>
+
+                    <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 12, lineHeight: 22.5, fontSize: 14.5 }]}>
+                      {q.questionBn}
                     </Text>
 
                     {q.options.map((opt, oi) => {
@@ -1269,26 +2001,31 @@ export function QuizScreen({
                       const isRight = q.correctIndex === oi;
                       let bg = theme.inputBg;
                       let bd = theme.border;
-                      let circleBg = theme.chipBg;
-                      let circleFg = theme.textSub;
+                      let bubbleBg = 'transparent';
+                      let bubbleBorder = theme.textMuted;
+                      let bubbleFg = theme.textSub;
 
                       if (reveal) {
                         if (isRight) {
                           bg = theme.successBg;
                           bd = theme.success;
-                          circleBg = theme.success;
-                          circleFg = '#FFFFFF';
+                          bubbleBg = theme.success;
+                          bubbleBorder = theme.success;
+                          bubbleFg = '#FFFFFF';
                         } else if (isPicked) {
                           bg = theme.dangerBg;
                           bd = theme.danger;
-                          circleBg = theme.danger;
-                          circleFg = '#FFFFFF';
+                          bubbleBg = theme.danger;
+                          bubbleBorder = theme.danger;
+                          bubbleFg = '#FFFFFF';
                         }
                       } else if (isPicked) {
+                        // Authentic darkened black/navy OMR bubble fill!
                         bg = theme.primarySoft;
                         bd = theme.primary;
-                        circleBg = theme.primary;
-                        circleFg = '#FFFFFF';
+                        bubbleBg = '#0F172A';
+                        bubbleBorder = '#0F172A';
+                        bubbleFg = '#FFFFFF';
                       }
 
                       return (
@@ -1303,30 +2040,34 @@ export function QuizScreen({
                               borderColor: bd,
                               flexDirection: 'row',
                               alignItems: 'center',
-                              gap: 10,
+                              gap: 11,
+                              paddingVertical: 11,
                             },
                           ]}
                         >
                           <View
                             style={{
-                              width: 24,
-                              height: 24,
-                              borderRadius: 12,
-                              backgroundColor: circleBg,
+                              width: 27,
+                              height: 27,
+                              borderRadius: 14,
+                              backgroundColor: bubbleBg,
+                              borderWidth: 1.8,
+                              borderColor: bubbleBorder,
                               alignItems: 'center',
                               justifyContent: 'center',
                             }}
                           >
-                            <Text style={{ color: circleFg, fontSize: 11.5, fontWeight: '900' }}>
+                            <Text style={{ color: bubbleFg, fontSize: 12, fontWeight: '900' }}>
                               {bnLetters[oi] || String.fromCharCode(65 + oi)}
                             </Text>
                           </View>
                           <Text
                             style={{
                               color: theme.text,
-                              fontSize: 13.5,
+                              fontSize: 13.8,
                               fontWeight: isPicked || (reveal && isRight) ? '800' : '500',
                               flex: 1,
+                              lineHeight: 20,
                             }}
                           >
                             {opt}
@@ -1336,7 +2077,10 @@ export function QuizScreen({
                     })}
 
                     {reveal && (
-                      <View style={{ backgroundColor: theme.cardAlt, borderRadius: 10, padding: 10, marginTop: 6 }}>
+                      <View style={{ backgroundColor: theme.cardAlt, borderRadius: 11, padding: 11, marginTop: 7, borderLeftWidth: 3, borderLeftColor: theme.success }}>
+                        <Text style={{ color: theme.success, fontSize: 11.5, fontWeight: '900', marginBottom: 3 }}>
+                          সঠিক উত্তর: ({bnLetters[q.correctIndex]}) {q.options[q.correctIndex]}
+                        </Text>
                         <Text style={{ color: theme.textSub, fontSize: 12.5, lineHeight: 19 }}>
                           💡 {q.explanationBn}
                         </Text>
@@ -1349,12 +2093,12 @@ export function QuizScreen({
 
             {!megaSubmitted && megaItems.length > 0 && (
               <PressScale
-                onPress={() => setMegaSubmitted(true)}
-                style={[styles.primaryBtn, { backgroundColor: theme.success, paddingVertical: 14, marginBottom: 24 }]}
+                onPress={() => finalizeMegaSubmission(megaItems, megaAns, megaElapsedSec)}
+                style={[styles.primaryBtn, { backgroundColor: theme.success, paddingVertical: 15, marginBottom: 24, borderRadius: 15 }]}
               >
-                <CheckCircle2 size={16} color="#FFFFFF" />
+                <CheckCircle2 size={17} color="#FFFFFF" />
                 <Text style={styles.primaryBtnText}>
-                  খাতা জমা দিয়ে ফলাফল ও ব্যাখ্যা দেখুন ({bnNum(answeredCount, 'bn')}/{bnNum(megaItems.length, 'bn')})
+                  OMR খাতা সাবমিট ও মেধাক্রম দেখুন ({bnNum(answeredCount, 'bn')}/{bnNum(megaItems.length, 'bn')})
                 </Text>
               </PressScale>
             )}
@@ -1786,7 +2530,16 @@ export function QuizScreen({
           )}
         </View>
       )}
-    </KeyboardSafeScroll>
+      </KeyboardSafeScroll>
+
+      <SmartDocumentViewerModal
+        doc={pdfDocTarget}
+        token={token}
+        theme={theme}
+        lang={lang}
+        onClose={() => setPdfDocTarget(null)}
+      />
+    </View>
   );
 }
 
