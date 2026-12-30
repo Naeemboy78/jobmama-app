@@ -8,6 +8,7 @@ import {
   Image,
   Linking,
   Modal,
+  NativeModules,
   PermissionsAndroid,
   Platform,
   Pressable,
@@ -59,6 +60,7 @@ import {
   Search,
   Share2,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Target,
@@ -369,6 +371,8 @@ function JobMamaShell() {
   const [activeExamPdfDoc, setActiveExamPdfDoc] = useState<SmartDocTarget | null>(null);
   const [notifPermGranted, setNotifPermGranted] = useState<boolean>(false);
   const [localInboxNotifs, setLocalInboxNotifs] = useState<NotificationItem[]>([]);
+  const [notifFilterTab, setNotifFilterTab] = useState<'all' | 'unread' | 'match' | 'exam_pdf'>('all');
+  const [notifSettingsSheetOpen, setNotifSettingsSheetOpen] = useState<boolean>(false);
   const [circularDisplayMode, setCircularDisplayMode] = useState<'post' | 'circular'>('post');
   const [selectedCircularGroupKey, setSelectedCircularGroupKey] = useState<string | null>(null);
   const [alertMode, setAlertMode] = useState<AlertDeliveryMode>('both');
@@ -470,7 +474,37 @@ function JobMamaShell() {
     return () => sub.remove();
   }, [circularUrl, drawerOpen, selectedCircularGroupKey, selectedJob, tab]);
 
-  // Restore local inbox notifications on boot
+  // Restore local inbox notifications & any background-delivered Android Worker alerts
+  const pullNativeBackgroundInbox = useCallback(async () => {
+    try {
+      const bgMod = (NativeModules as any)?.JobMamaBg;
+      if (!bgMod?.consumeBackgroundHistory) return;
+      const rawJson: string = await bgMod.consumeBackgroundHistory();
+      const arr = rawJson ? JSON.parse(rawJson) : [];
+      if (!Array.isArray(arr) || arr.length === 0) return;
+
+      const mapped: NotificationItem[] = arr.map((it: any) => ({
+        id: String(it.id || `bg_${Date.now()}`),
+        title: String(it.title || 'নতুন নিয়োগ বিজ্ঞপ্তি'),
+        body: String(it.body || ''),
+        job_url: it.targetType === 'job' ? String(it.targetValue || '') : null,
+        exam_pdf_id: it.targetType === 'exam_pdf' ? String(it.targetValue || '') : null,
+        category: it.targetType === 'exam_pdf' ? 'exam_pdf' : 'match',
+        read_at: null,
+        created_at: Number(it.createdAt) || Math.floor(Date.now() / 1000),
+      }));
+
+      setLocalInboxNotifs((prev) => {
+        const seenIds = new Set(prev.map((x) => x.id));
+        const merged = [...mapped.filter((m) => !seenIds.has(m.id)), ...prev].slice(0, 80);
+        void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(merged)).catch(() => {});
+        return merged;
+      });
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -482,8 +516,24 @@ function JobMamaShell() {
       } catch {
         /* ignore */
       }
+      await pullNativeBackgroundInbox();
     })();
-  }, []);
+  }, [pullNativeBackgroundInbox]);
+
+  // Sync user's token, district & education keywords to Native Android WorkManager so closed-app alerts match profile
+  useEffect(() => {
+    const bgMod = (NativeModules as any)?.JobMamaBg;
+    if (!bgMod?.syncUserContext) return;
+    const eduKw = (profile.education || [])
+      .flatMap((e) => [e.level, e.subject, e.degreeName])
+      .filter(Boolean)
+      .join(',');
+    try {
+      bgMod.syncUserContext(token || '', profile.district || '', eduKw, alertMode);
+    } catch {
+      /* ignore */
+    }
+  }, [alertMode, profile.district, profile.education, token]);
 
   // Reliable Android 13–16 (`targetSdk 36`) Notification Channel, Permission & Daily Digest Setup
   const ensureAndroidNotifSetup = useCallback(async (interactive = false): Promise<boolean> => {
@@ -528,22 +578,25 @@ function JobMamaShell() {
     }
   }, []);
 
-  // Push both an Android system tray heads-up banner AND an in-app inbox record
+  // Push both a clean branded Android BigTextStyle notification card AND an in-app inbox record
   const pushSystemAndInboxAlert = useCallback(
     async (payload: {
       id: string;
       title: string;
       body: string;
+      badge?: string;
+      actionLabel?: string;
       jobUrl?: string;
       circularKey?: string;
       examPdfId?: string;
       category?: string;
     }) => {
+      const cleanTitle = payload.title.replace(/^[^\p{L}\p{N}বাংলা]+/u, '').trim() || payload.title.trim();
       const createdAtSec = Math.floor(Date.now() / 1000);
       const inboxItem: NotificationItem = {
         id: payload.id,
-        title: payload.title,
-        body: payload.body,
+        title: cleanTitle,
+        body: payload.body.trim(),
         job_url: payload.jobUrl || null,
         circular_key: payload.circularKey || null,
         exam_pdf_id: payload.examPdfId || null,
@@ -557,10 +610,37 @@ function JobMamaShell() {
         return deduped;
       });
 
+      const badgeLabel =
+        payload.badge ||
+        (payload.examPdfId
+          ? 'সাম্প্রতিক পরীক্ষার প্রশ্ন PDF'
+          : payload.circularKey
+            ? 'সামগ্রিক নিয়োগ বিজ্ঞপ্তি'
+            : 'যোগ্যতার নিয়োগ বিজ্ঞপ্তি');
+      const actionBtn =
+        payload.actionLabel || (payload.examPdfId ? 'প্রশ্ন PDF খুলুন' : 'সার্কুলার দেখুন');
+      const targetType = payload.examPdfId
+        ? 'exam_pdf'
+        : payload.circularKey
+          ? 'circular'
+          : payload.jobUrl
+            ? 'job'
+            : 'notifications';
+      const targetVal = payload.examPdfId || payload.circularKey || payload.jobUrl || '';
+
+      const bgMod = (NativeModules as any)?.JobMamaBg;
+      if (Platform.OS === 'android' && bgMod?.showStyledAlert) {
+        const ok = await bgMod
+          .showStyledAlert(badgeLabel, cleanTitle, payload.body.trim(), actionBtn, targetType, targetVal)
+          .catch(() => false);
+        if (ok) return;
+      }
+
       await Notifications.scheduleNotificationAsync({
         content: {
-          title: payload.title,
-          body: payload.body,
+          title: cleanTitle,
+          subtitle: badgeLabel,
+          body: payload.body.trim(),
           sound: 'default',
           priority: Notifications.AndroidNotificationPriority.MAX,
           data: {
@@ -576,36 +656,17 @@ function JobMamaShell() {
   );
 
   useEffect(() => {
-    if (!token) return;
-    void (async () => {
-      const ok = await ensureAndroidNotifSetup(false);
-      if (!ok) return;
-      // Schedule recurring daily 09:30 AM Job & Exam PDF Digest once
-      const alreadySched = await AsyncStorage.getItem(DAILY_DIGEST_SCHED_KEY);
-      if (!alreadySched) {
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: '📢 আজকের নতুন চাকরির সার্কুলার ও প্রশ্নব্যাংক প্রস্তুত!',
-            body: 'আপনার যোগ্যতার নতুন নিয়োগ বিজ্ঞপ্তি, আসন্ন ডেডলাইন ও সাম্প্রতিক পরীক্ষার প্রশ্ন PDF দেখে নিন।',
-            sound: 'default',
-            priority: Notifications.AndroidNotificationPriority.HIGH,
-            data: {},
-          },
-          trigger: {
-            type: Notifications.SchedulableTriggerInputTypes.DAILY,
-            hour: 9,
-            minute: 30,
-            channelId: NOTIF_CHANNEL_ID,
-          },
-        }).catch(() => {});
-        await AsyncStorage.setItem(DAILY_DIGEST_SCHED_KEY, '1').catch(() => {});
-      }
-    })();
+    void ensureAndroidNotifSetup(false);
   }, [ensureAndroidNotifSetup, token]);
 
-  // Notification tap deep-linking (supports post-by-post, consolidated circulars & Recent Exam Question Paper PDFs!)
+  // Deep-linking from BOTH native background `jobmama://notify?...` cards AND Expo foreground taps
   useEffect(() => {
-    const openFromData = (data?: { jobUrl?: string; circularKey?: string; examPdfId?: string }) => {
+    const openFromData = (data?: {
+      jobUrl?: string;
+      circularKey?: string;
+      examPdfId?: string;
+      tabTarget?: string;
+    }) => {
       if (!data) return;
       if (data.examPdfId) {
         const paper = materializeRecentExamPdf(data.examPdfId);
@@ -626,17 +687,62 @@ function JobMamaShell() {
           return;
         }
       }
+      if (data.tabTarget === 'practice') {
+        setSubRoute(null);
+        setTab('প্র্যাকটিস');
+        return;
+      }
+      if (data.tabTarget === 'jobs') {
+        setSubRoute(null);
+        setTab('চাকরি');
+        return;
+      }
+      if (data.tabTarget === 'deadlines') {
+        setSubRoute(null);
+        setHomeFeedTab('deadlines');
+        setTab('হোম');
+        return;
+      }
       setSubRoute('নোটিফিকেশন');
     };
 
+    const handleDeepUrl = (rawUrl?: string | null) => {
+      if (!rawUrl || !rawUrl.startsWith('jobmama://notify')) return;
+      try {
+        const qPart = rawUrl.split('?')[1] || '';
+        const params = new URLSearchParams(qPart);
+        const tp = params.get('type') || '';
+        const target = params.get('target') || '';
+        void pullNativeBackgroundInbox();
+        if (tp === 'exam_pdf' && target) {
+          openFromData({ examPdfId: target });
+        } else if (tp === 'circular' && target) {
+          openFromData({ circularKey: target });
+        } else if (tp === 'job' && target) {
+          openFromData({ jobUrl: target });
+        } else if (tp === 'tab' && target) {
+          openFromData({ tabTarget: target });
+        } else {
+          setSubRoute('নোটিফিকেশন');
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+
+    void Linking.getInitialURL().then((u) => handleDeepUrl(u)).catch(() => {});
+    const linkSub = Linking.addEventListener('url', (ev) => handleDeepUrl(ev.url));
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data as
         | { jobUrl?: string; circularKey?: string; examPdfId?: string }
         | undefined;
       openFromData(data);
     });
-    return () => sub.remove();
-  }, [jobs]);
+    return () => {
+      linkSub.remove();
+      sub.remove();
+    };
+  }, [jobs, pullNativeBackgroundInbox]);
 
   const loadAllData = useCallback(async (authToken: string) => {
     setJobsLoading(true);
@@ -703,17 +809,32 @@ function JobMamaShell() {
         const seen = new Set<string>(seenRaw ? JSON.parse(seenRaw) : []);
         const fresh = unread.filter((n) => !seen.has(n.id));
         if (fresh.length > 0) {
+          const bgMod = (NativeModules as any)?.JobMamaBg;
           for (const item of fresh.slice(0, 2)) {
-            await Notifications.scheduleNotificationAsync({
-              content: {
-                title: item.title,
-                body: item.body,
-                sound: 'default',
-                priority: Notifications.AndroidNotificationPriority.MAX,
-                data: { jobUrl: item.job_url || item.source_url || '' },
-              },
-              trigger: Platform.OS === 'android' ? { channelId: NOTIF_CHANNEL_ID } : null,
-            }).catch(() => {});
+            const jUrl = item.job_url || item.source_url || '';
+            if (Platform.OS === 'android' && bgMod?.showStyledAlert) {
+              await bgMod
+                .showStyledAlert(
+                  'আপনার যোগ্যতার অ্যালার্ট',
+                  item.title,
+                  item.body,
+                  'বিস্তারিত দেখুন',
+                  jUrl ? 'job' : 'notifications',
+                  jUrl
+                )
+                .catch(() => {});
+            } else {
+              await Notifications.scheduleNotificationAsync({
+                content: {
+                  title: item.title,
+                  body: item.body,
+                  sound: 'default',
+                  priority: Notifications.AndroidNotificationPriority.MAX,
+                  data: { jobUrl: jUrl },
+                },
+                trigger: Platform.OS === 'android' ? { channelId: NOTIF_CHANNEL_ID } : null,
+              }).catch(() => {});
+            }
           }
           fresh.forEach((n) => seen.add(n.id));
           await AsyncStorage.setItem(SEEN_NOTIF_KEY, JSON.stringify([...seen].slice(-200)));
@@ -746,7 +867,10 @@ function JobMamaShell() {
       void loadAllData(token);
     }, 5 * 60 * 1000);
     const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void loadAllData(token);
+      if (state === 'active') {
+        void pullNativeBackgroundInbox();
+        void loadAllData(token);
+      }
     });
     return () => {
       clearInterval(interval);
@@ -1211,8 +1335,10 @@ function JobMamaShell() {
             await AsyncStorage.setItem(SEEN_EXAM_PDF_KEY, JSON.stringify([...seenExams]));
             await pushSystemAndInboxAlert({
               id: `exam_pdf_${unseenExam.id}`,
-              title: `📄 সাম্প্রতিক পরীক্ষার প্রশ্ন PDF: ${unseenExam.orgBn}`,
-              body: `${unseenExam.titleBn} — নোটিফিকেশনে ট্যাপ করে অ্যাপের ভেতরেই সম্পূর্ণ প্রশ্নপত্র ও সমাধান PDF পড়ুন।`,
+              badge: 'সাম্প্রতিক পরীক্ষার প্রশ্ন PDF',
+              title: unseenExam.titleBn,
+              body: `${unseenExam.orgBn} — অ্যাপের ভেতরেই সম্পূর্ণ প্রশ্নপত্র ও ব্যাখ্যাসহ সমাধান PDF পড়ুন।`,
+              actionLabel: 'প্রশ্ন PDF খুলুন',
               examPdfId: unseenExam.id,
               category: 'exam_pdf',
             });
@@ -1254,12 +1380,14 @@ function JobMamaShell() {
 
         if (alertMode === 'circular' || alertMode === 'both') {
           for (const grp of matchingGroups.slice(0, maxAlerts)) {
-            const dlNote = grp.deadline ? ` · শেষ তারিখ: ${grp.deadline}` : '';
+            const dlNote = grp.deadline ? `  •  শেষ তারিখ: ${grp.deadline}` : '';
             const matchCount = grp.eligibleCount > 0 ? grp.eligibleCount : grp.items.length;
             await pushSystemAndInboxAlert({
               id: `circ_alert_${grp.key}`,
-              title: `📢 ${grp.headline}`,
-              body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের মধ্যে ${bnNum(matchCount, 'bn')}টি পদ আপনার প্রোফাইলের সাথে সামঞ্জস্যপূর্ণ${dlNote}। সম্পূর্ণ PDF সার্কুলার দেখুন।`,
+              badge: 'সামগ্রিক নিয়োগ বিজ্ঞপ্তি',
+              title: grp.headline,
+              body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের মধ্যে ${bnNum(matchCount, 'bn')}টি পদ আপনার প্রোফাইলের সাথে সামঞ্জস্যপূর্ণ${dlNote}।`,
+              actionLabel: 'সম্পূর্ণ সার্কুলার',
               circularKey: grp.key,
               category: 'circular',
             });
@@ -1273,15 +1401,14 @@ function JobMamaShell() {
               item.match.reasons?.[0] ||
               (item.match.status === 'eligible'
                 ? 'আপনার শিক্ষাগত যোগ্যতা ও বয়সসীমা মিলেছে'
-                : 'নতুন প্রকাশিত নিয়োগ বিজ্ঞপ্তি — মূল PDF সার্কুলার দেখুন');
-            const dlTxt = item.job.deadline ? ` · শেষ তারিখ ${item.job.deadline}` : '';
+                : 'মূল পিডিএফ সার্কুলার ও আবেদনের নিয়ম দেখুন');
+            const dlTxt = item.job.deadline ? `  •  শেষ তারিখ: ${item.job.deadline}` : '';
             await pushSystemAndInboxAlert({
               id: `post_alert_${item.job.source_url}`,
-              title:
-                item.match.status === 'eligible'
-                  ? `✅ যোগ্যতার চাকরি: ${item.job.title}`
-                  : `🔔 নতুন নিয়োগ: ${item.job.title}`,
-              body: `${org} — ${reasonTxt}${dlTxt}`,
+              badge: item.match.status === 'eligible' ? 'যোগ্যতার চাকরি' : 'নতুন নিয়োগ বিজ্ঞপ্তি',
+              title: item.job.title,
+              body: `${org}  •  ${reasonTxt}${dlTxt}`,
+              actionLabel: 'বিস্তারিত দেখুন',
               jobUrl: item.job.source_url,
               category: 'match',
             });
@@ -1710,312 +1837,502 @@ function JobMamaShell() {
         )}
         {subRoute === 'অ্যাডমিন' && user.is_admin && <AdminScreen token={token} theme={theme} lang={lang} />}
 
-        {/* Notifications & Alert Preferences Screen */}
-        {subRoute === 'নোটিফিকেশন' && (
-          <ScrollView contentContainerStyle={styles.scrollContent}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.secTitle, { color: theme.text }]}>
-                {tr(lang, 'আপনার নোটিফিকেশন ও প্রশ্ন PDF অ্যালার্ট', 'Notifications & Exam PDFs')}
-              </Text>
-              <Pressable
-                onPress={async () => {
-                  const nowSec = Math.floor(Date.now() / 1000);
-                  await apiFetch('/me/notifications/read-all', token, { method: 'POST' }).catch(() => {});
-                  setNotifications((p) => p.map((n) => ({ ...n, read_at: nowSec })));
-                  setLocalInboxNotifs((p) => {
-                    const next = p.map((n) => ({ ...n, read_at: nowSec }));
-                    void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(next)).catch(() => {});
-                    return next;
-                  });
+        {/* Sleek, Clean Editorial Notification Inbox + Compact Settings Bottom Sheet */}
+        {subRoute === 'নোটিফিকেশন' && (() => {
+          const visibleNotifs = combinedNotifications.filter((n) => {
+            if (notifFilterTab === 'unread') return !n.read_at;
+            if (notifFilterTab === 'exam_pdf') return Boolean(n.exam_pdf_id) || n.category === 'exam_pdf';
+            if (notifFilterTab === 'match') return !n.exam_pdf_id && n.category !== 'exam_pdf';
+            return true;
+          });
+
+          const formatRelTime = (sec?: number) => {
+            if (!sec) return 'সাম্প্রতিক';
+            const diffMin = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60));
+            if (diffMin < 2) return 'এইমাত্র';
+            if (diffMin < 60) return `${bnNum(diffMin, 'bn')} মি. আগে`;
+            const diffHr = Math.floor(diffMin / 60);
+            if (diffHr < 24) return `${bnNum(diffHr, 'bn')} ঘণ্টা আগে`;
+            const diffDay = Math.floor(diffHr / 24);
+            return `${bnNum(diffDay, 'bn')} দিন আগে`;
+          };
+
+          return (
+            <View style={{ flex: 1 }}>
+              {/* Sticky Top Inbox Filter & Settings Bar */}
+              <View
+                style={{
+                  backgroundColor: theme.card,
+                  borderBottomWidth: 1,
+                  borderBottomColor: theme.border,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
                 }}
               >
-                <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>
-                  {tr(lang, 'সব পঠিত করুন', 'Mark all read')}
-                </Text>
-              </Pressable>
-            </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: theme.text, fontSize: 15.5, fontWeight: '900' }}>
+                      নোটিফিকেশন ইনবক্স
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 1 }}>
+                      অ্যাপ বন্ধ থাকলেও প্রতিদিন নতুন সার্কুলার ও প্রশ্ন PDF অ্যালার্ট সচল
+                    </Text>
+                  </View>
 
-            {/* Live Android Notification Status & Instant Verification Card */}
-            <View
-              style={[
-                styles.surfaceCard,
-                {
-                  backgroundColor: theme.card,
-                  borderColor: notifPermGranted ? theme.success : theme.warning,
-                  borderWidth: 1.4,
-                },
-              ]}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-                  <BlinkingDot size={8} color={notifPermGranted ? '#10B981' : '#F59E0B'} urgent={!notifPermGranted} />
-                  <Text style={{ color: theme.text, fontSize: 14, fontWeight: '900', flex: 1 }}>
-                    {notifPermGranted
-                      ? 'Android পুশ নোটিফিকেশন চ্যানেল সচল ✓'
-                      : 'নোটিফিকেশন পারমিশন চালু করুন'}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                    {unreadCount > 0 && (
+                      <Pressable
+                        onPress={async () => {
+                          const nowSec = Math.floor(Date.now() / 1000);
+                          await apiFetch('/me/notifications/read-all', token, { method: 'POST' }).catch(() => {});
+                          setNotifications((p) => p.map((n) => ({ ...n, read_at: nowSec })));
+                          setLocalInboxNotifs((p) => {
+                            const next = p.map((n) => ({ ...n, read_at: nowSec }));
+                            void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(next)).catch(() => {});
+                            return next;
+                          });
+                        }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 11,
+                          backgroundColor: theme.chipBg,
+                        }}
+                      >
+                        <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11.5 }}>সব পঠিত</Text>
+                      </Pressable>
+                    )}
+
+                    <Pressable
+                      onPress={() => setNotifSettingsSheetOpen(true)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingHorizontal: 11,
+                        paddingVertical: 7,
+                        borderRadius: 11,
+                        backgroundColor: theme.primarySoft,
+                      }}
+                    >
+                      <SlidersHorizontal size={14} color={theme.primary} />
+                      <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>সেটিংস</Text>
+                    </Pressable>
+                  </View>
                 </View>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
+                  {(
+                    [
+                      ['all', `সব (${bnNum(combinedNotifications.length, 'bn')})`],
+                      ['unread', `অপঠিত (${bnNum(unreadCount, 'bn')})`],
+                      ['match', 'চাকরির সার্কুলার'],
+                      ['exam_pdf', 'পরীক্ষার প্রশ্ন PDF'],
+                    ] as const
+                  ).map(([fid, label]) => {
+                    const on = notifFilterTab === fid;
+                    return (
+                      <Pressable
+                        key={fid}
+                        onPress={() => setNotifFilterTab(fid)}
+                        style={{
+                          paddingHorizontal: 13,
+                          paddingVertical: 7,
+                          borderRadius: 16,
+                          backgroundColor: on ? theme.primary : theme.chipBg,
+                        }}
+                      >
+                        <Text style={{ color: on ? '#FFFFFF' : theme.textSub, fontSize: 12, fontWeight: '800' }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              <ScrollView contentContainerStyle={[styles.scrollContent, { paddingTop: 12 }]}>
+                {/* Slim Permission Banner ONLY if OS notification permission is currently disabled */}
                 {!notifPermGranted && (
-                  <Pressable
-                    onPress={() => void ensureAndroidNotifSetup(true)}
-                    style={{ backgroundColor: theme.primary, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 10 }}
+                  <View
+                    style={[
+                      styles.surfaceCard,
+                      {
+                        backgroundColor: theme.warningBg,
+                        borderColor: theme.warning,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 10,
+                      },
+                    ]}
                   >
-                    <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>চালু করুন</Text>
-                  </Pressable>
+                    <Bell size={18} color={theme.warning} />
+                    <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '700', flex: 1 }}>
+                      অ্যাপ বন্ধ থাকলেও নোটিফিকেশন পেতে ফোনের পারমিশন চালু করুন
+                    </Text>
+                    <Pressable
+                      onPress={() => void ensureAndroidNotifSetup(true)}
+                      style={{ backgroundColor: theme.primary, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 }}
+                    >
+                      <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>চালু করুন</Text>
+                    </Pressable>
+                  </View>
                 )}
-              </View>
-              <Text style={{ color: theme.textSub, fontSize: 12, lineHeight: 18, marginBottom: 10 }}>
-                যোগ্যতার নতুন চাকরির সার্কুলার এবং সাম্প্রতিক অনুষ্ঠিত নিয়োগ পরীক্ষার প্রশ্নপত্র ও সমাধান PDF স্বয়ংক্রিয়ভাবে নোটিফিকেশনে আসবে।
-              </Text>
 
-              <View style={{ gap: 8 }}>
-                <PressScale
-                  onPress={async () => {
-                    await ensureAndroidNotifSetup(true);
-                    const sampleJob = matchedJobs[0]?.job || jobs[0];
-                    await pushSystemAndInboxAlert({
-                      id: `test_job_${Date.now()}`,
-                      title: sampleJob
-                        ? `✅ যোগ্যতার সার্কুলার অ্যালার্ট: ${sampleJob.title}`
-                        : '✅ JobMama — চাকরির নোটিফিকেশন সচল!',
-                      body: sampleJob
-                        ? `${sampleJob.organization || 'নিয়োগ বিজ্ঞপ্তি'} — ট্যাপ করে বিস্তারিত ও মূল PDF সার্কুলার দেখুন।`
-                        : 'নতুন সার্কুলার আপনার প্রোফাইলের সাথে মিললেই এভাবে পুশ নোটিফিকেশন আসবে।',
-                      jobUrl: sampleJob?.source_url || '',
-                      category: 'match',
-                    });
-                  }}
-                  style={[styles.primaryCta, { backgroundColor: theme.primary }]}
-                >
-                  <Bell size={15} color="#FFFFFF" />
-                  <Text style={styles.primaryCtaText}>সার্কুলার পুশ নোটিফিকেশন টেস্ট করুন</Text>
-                </PressScale>
-
-                <PressScale
-                  onPress={async () => {
-                    await ensureAndroidNotifSetup(true);
-                    const pickIdx = Math.floor(Math.random() * RECENT_EXAM_PDF_CATALOG.length);
-                    const examRec = RECENT_EXAM_PDF_CATALOG[pickIdx];
-                    await pushSystemAndInboxAlert({
-                      id: `exam_pdf_${examRec.id}_${Date.now()}`,
-                      title: `📄 পরীক্ষার প্রশ্ন ও সমাধান PDF: ${examRec.orgBn}`,
-                      body: `${examRec.titleBn} — ট্যাপ করলেই অ্যাপের ভেতরে সম্পূর্ণ প্রশ্নপত্র ও সমাধান PDF খুলবে!`,
-                      examPdfId: examRec.id,
-                      category: 'exam_pdf',
-                    });
-                  }}
-                  style={[styles.secondaryCta, { backgroundColor: theme.primarySoft, borderWidth: 1, borderColor: theme.primary }]}
-                >
-                  <FileText size={15} color={theme.primary} />
-                  <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 13.5 }}>
-                    সাম্প্রতিক পরীক্ষার প্রশ্ন PDF নোটিফিকেশন পাঠান
-                  </Text>
-                </PressScale>
-              </View>
-            </View>
-
-            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.cardSubHead, { color: theme.text }]}>
-                {tr(lang, 'সার্কুলার নোটিফিকেশন মোড (কীভাবে অ্যালার্ট চান?)', 'Circular Notification Mode')}
-              </Text>
-              {(
-                [
-                  {
-                    id: 'both' as const,
-                    bn: 'দুই ভাবেই (সামগ্রিক বিজ্ঞপ্তি + পদ অনুযায়ী) ⭐',
-                    subBn: 'প্রতিষ্ঠানের সম্পূর্ণ সার্কুলার এবং আপনার যোগ্যতার আলাদা পদ—দুই ভাবেই অ্যালার্ট যাবে',
-                    en: 'Both (Full Circular + Post-by-Post) ⭐',
-                  },
-                  {
-                    id: 'post' as const,
-                    bn: 'শুধু পদ অনুযায়ী আলাদা নোটিফিকেশন',
-                    subBn: 'আপনার শিক্ষাগত যোগ্যতার সাথে যে নির্দিষ্ট পদ মিলবে তার আলাদা নোটিফিকেশন',
-                    en: 'Post-by-Post Only',
-                  },
-                  {
-                    id: 'circular' as const,
-                    bn: 'শুধু সামগ্রিক নিয়োগ বিজ্ঞপ্তি',
-                    subBn: 'যেমন: “প্রাণিসম্পদ অধিদপ্তরে নিয়োগ বিজ্ঞপ্তি প্রকাশ” — ভেতরে সব পদ একসাথে',
-                    en: 'Consolidated Circular Only',
-                  },
-                ] as const
-              ).map((opt) => {
-                const active = alertMode === opt.id;
-                return (
-                  <Pressable
-                    key={opt.id}
-                    onPress={() => void persistAlertMode(opt.id)}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 10,
-                      padding: 12,
-                      borderRadius: 14,
-                      borderWidth: 1.5,
-                      borderColor: active ? theme.primary : theme.border,
-                      backgroundColor: active ? theme.primarySoft : theme.inputBg,
-                      marginBottom: 8,
-                    }}
+                {/* Notification Feed Cards (Clean Editorial Design) */}
+                {visibleNotifs.length === 0 ? (
+                  <View
+                    style={[
+                      styles.surfaceCard,
+                      { backgroundColor: theme.card, borderColor: theme.border, alignItems: 'center', paddingVertical: 30 },
+                    ]}
                   >
                     <View
                       style={{
-                        width: 18,
-                        height: 18,
-                        borderRadius: 9,
-                        borderWidth: 2,
-                        borderColor: active ? theme.primary : theme.textMuted,
+                        width: 48,
+                        height: 48,
+                        borderRadius: 24,
+                        backgroundColor: theme.primarySoft,
                         alignItems: 'center',
                         justifyContent: 'center',
+                        marginBottom: 10,
                       }}
                     >
-                      {active && (
-                        <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: theme.primary }} />
-                      )}
+                      <Bell size={22} color={theme.primary} />
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: active ? theme.primary : theme.text, fontWeight: '800', fontSize: 13 }}>
-                        {lang === 'en' ? opt.en : opt.bn}
-                      </Text>
-                      {lang !== 'en' && (
-                        <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 2 }}>{opt.subBn}</Text>
-                      )}
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Text style={[styles.cardSubHead, { color: theme.text }]}>
-                {tr(lang, 'পার্সোনালাইজড জব ও প্রশ্ন PDF অ্যালার্ট সেটিংস', 'Personalized Alert Preferences')}
-              </Text>
-              {([
-                ['government', 'সরকারি চাকরি অ্যালার্ট', 'Government Job Alerts'],
-                ['bank', 'ব্যাংক চাকরি অ্যালার্ট', 'Bank Job Alerts'],
-                ['private', 'বেসরকারি চাকরি অ্যালার্ট', 'Private Job Alerts'],
-                ['deadline', 'আবেদনের ডেডলাইন রিমাইন্ডার', 'Deadline Reminders'],
-                ['exam', 'সাম্প্রতিক পরীক্ষার প্রশ্ন PDF ও সময়সূচি', 'Recent Exam Question PDFs & Dates'],
-              ] as const).map(([k, bn, en]) => (
-                <View key={k} style={styles.toggleRow}>
-                  <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '600', flex: 1 }}>
-                    {tr(lang, bn, en)}
-                  </Text>
-                  <Switch
-                    value={notifSettings.categories[k] !== false}
-                    onValueChange={async (v) => {
-                      const next = { ...notifSettings, categories: { ...notifSettings.categories, [k]: v } };
-                      setNotifSettings(next);
-                      await apiFetch('/me/notification-settings', token, {
-                        method: 'PUT',
-                        body: JSON.stringify(next),
-                      }).catch(() => {});
-                    }}
-                    trackColor={{ false: theme.border, true: theme.primary }}
-                    thumbColor="#FFFFFF"
-                  />
-                </View>
-              ))}
-            </View>
-
-            {/* Quick Recent Exam Question PDFs Strip inside Notification Center */}
-            <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 10 }}>
-                <FileText size={17} color={theme.primary} />
-                <Text style={{ color: theme.text, fontSize: 14.5, fontWeight: '900', flex: 1 }}>
-                  সাম্প্রতিক পরীক্ষার প্রশ্নপত্র ও সমাধান PDF
-                </Text>
-              </View>
-              {RECENT_EXAM_PDF_CATALOG.slice(0, 4).map((rec) => (
-                <PressScale
-                  key={rec.id}
-                  onPress={() =>
-                    setActiveExamPdfDoc({
-                      title: rec.titleBn,
-                      examPaper: materializeRecentExamPdf(rec.id),
-                    })
-                  }
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 10,
-                    paddingVertical: 10,
-                    paddingHorizontal: 11,
-                    borderRadius: 12,
-                    borderWidth: 1,
-                    borderColor: theme.border,
-                    backgroundColor: theme.inputBg,
-                    marginBottom: 8,
-                  }}
-                >
-                  <FileText size={17} color={theme.primary} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: theme.text, fontSize: 12.8, fontWeight: '800' }} numberOfLines={1}>
-                      {rec.titleBn}
+                    <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14.5 }}>
+                      এই ক্যাটাগরিতে কোনো নোটিফিকেশন নেই
                     </Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>{rec.orgBn}</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 12.5, marginTop: 4, textAlign: 'center' }}>
+                      নতুন চাকরির সার্কুলার বা পরীক্ষার প্রশ্ন PDF যুক্ত হলেই এখানে এবং ফোনের নোটিফিকেশন বারে দেখা যাবে।
+                    </Text>
                   </View>
-                  <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '900' }}>PDF খুলুন →</Text>
-                </PressScale>
-              ))}
-            </View>
+                ) : (
+                  visibleNotifs.map((n) => {
+                    const isUnread = !n.read_at;
+                    const isExamPdf = Boolean(n.exam_pdf_id) || n.category === 'exam_pdf';
+                    const isCircular = Boolean(n.circular_key) || n.category === 'circular';
+                    const cleanHeadline = n.title.replace(/^[^\p{L}\p{N}বাংলা]+/u, '').trim() || n.title;
 
-            {combinedNotifications.length === 0 ? (
-              <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border, alignItems: 'center', paddingVertical: 28 }]}>
-                <Bell size={26} color={theme.textMuted} />
-                <Text style={{ color: theme.textMuted, marginTop: 8 }}>
-                  {tr(lang, 'এখনো কোনো নোটিফিকেশন নেই। উপরের টেস্ট বাটনে চাপ দিন।', 'No notifications yet.')}
-                </Text>
-              </View>
-            ) : (
-              combinedNotifications.map((n) => (
-                <Pressable
-                  key={n.id}
-                  onPress={() => {
-                    const nowSec = Math.floor(Date.now() / 1000);
-                    setLocalInboxNotifs((prev) => {
-                      const next = prev.map((it) => (it.id === n.id ? { ...it, read_at: nowSec } : it));
-                      void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(next)).catch(() => {});
-                      return next;
-                    });
-                    setNotifications((prev) => prev.map((it) => (it.id === n.id ? { ...it, read_at: nowSec } : it)));
+                    const iconBg = isExamPdf ? theme.successBg : isCircular ? theme.violetBg : theme.primarySoft;
+                    const iconColor = isExamPdf ? theme.success : isCircular ? theme.violet : theme.primary;
+                    const tagLabel = isExamPdf
+                      ? 'প্রশ্নপত্র ও সমাধান PDF'
+                      : isCircular
+                        ? 'সামগ্রিক নিয়োগ বিজ্ঞপ্তি'
+                        : 'নিয়োগ অ্যালার্ট';
+                    const ctaLabel = isExamPdf
+                      ? 'প্রশ্ন PDF খুলুন →'
+                      : isCircular
+                        ? 'সম্পূর্ণ সার্কুলার দেখুন →'
+                        : 'বিস্তারিত দেখুন →';
 
-                    if (n.exam_pdf_id) {
-                      const paper = materializeRecentExamPdf(n.exam_pdf_id);
-                      setActiveExamPdfDoc({ title: paper.titleBn, examPaper: paper });
-                      return;
-                    }
-                    if (n.circular_key) {
-                      setSelectedCircularGroupKey(n.circular_key);
-                      return;
-                    }
-                    const target = n.job_url || n.source_url;
-                    if (target) {
-                      const hit = jobs.find((j) => j.source_url === target);
-                      if (hit) setSelectedJob(hit);
-                    }
-                  }}
-                  style={[
-                    styles.surfaceCard,
-                    {
-                      backgroundColor: n.read_at ? theme.card : theme.primarySoft,
-                      borderColor: n.read_at ? theme.border : theme.primary,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{n.title}</Text>
-                  <Text style={{ color: theme.textSub, fontSize: 13, marginTop: 4, lineHeight: 19 }}>{n.body}</Text>
-                  {Boolean(n.exam_pdf_id) && (
-                    <View style={{ marginTop: 8, alignSelf: 'flex-start', backgroundColor: theme.primary, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9 }}>
-                      <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>
-                        📄 অ্যাপেই প্রশ্ন ও সমাধান PDF পড়ুন
+                    return (
+                      <PressScale
+                        key={n.id}
+                        onPress={() => {
+                          const nowSec = Math.floor(Date.now() / 1000);
+                          setLocalInboxNotifs((prev) => {
+                            const next = prev.map((it) => (it.id === n.id ? { ...it, read_at: nowSec } : it));
+                            void AsyncStorage.setItem(LOCAL_INBOX_NOTIF_KEY, JSON.stringify(next)).catch(() => {});
+                            return next;
+                          });
+                          setNotifications((prev) => prev.map((it) => (it.id === n.id ? { ...it, read_at: nowSec } : it)));
+
+                          if (n.exam_pdf_id) {
+                            const paper = materializeRecentExamPdf(n.exam_pdf_id);
+                            setActiveExamPdfDoc({ title: paper.titleBn, examPaper: paper });
+                            return;
+                          }
+                          if (n.circular_key) {
+                            setSelectedCircularGroupKey(n.circular_key);
+                            return;
+                          }
+                          const target = n.job_url || n.source_url;
+                          if (target) {
+                            const hit = jobs.find((j) => j.source_url === target);
+                            if (hit) {
+                              setSelectedJob(hit);
+                              return;
+                            }
+                          }
+                        }}
+                        style={{
+                          borderRadius: 18,
+                          borderWidth: isUnread ? 1.4 : 1,
+                          borderColor: isUnread ? theme.primary : theme.border,
+                          backgroundColor: theme.card,
+                          padding: 14,
+                          marginBottom: 11,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+                          <View
+                            style={{
+                              width: 42,
+                              height: 42,
+                              borderRadius: 13,
+                              backgroundColor: iconBg,
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              marginTop: 2,
+                            }}
+                          >
+                            {isExamPdf ? (
+                              <FileText size={20} color={iconColor} />
+                            ) : isCircular ? (
+                              <Layers size={20} color={iconColor} />
+                            ) : (
+                              <BriefcaseBusiness size={20} color={iconColor} />
+                            )}
+                          </View>
+
+                          <View style={{ flex: 1 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 5 }}>
+                              <View style={{ backgroundColor: iconBg, paddingHorizontal: 9, paddingVertical: 3, borderRadius: 8, flexShrink: 1 }}>
+                                <Text style={{ color: iconColor, fontSize: 11, fontWeight: '800' }} numberOfLines={1}>
+                                  {tagLabel}
+                                </Text>
+                              </View>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                {isUnread && (
+                                  <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: theme.primary }} />
+                                )}
+                                <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700' }}>
+                                  {formatRelTime(n.created_at)}
+                                </Text>
+                              </View>
+                            </View>
+
+                            <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14.5 }}>
+                              {cleanHeadline}
+                            </Text>
+                            <Text style={{ color: theme.textSub, fontSize: 12.8, marginTop: 4 }}>
+                              {n.body}
+                            </Text>
+
+                            <View style={{ marginTop: 9, flexDirection: 'row', justifyContent: 'flex-end' }}>
+                              <Text style={{ color: iconColor, fontSize: 12, fontWeight: '800' }}>
+                                {ctaLabel}
+                              </Text>
+                            </View>
+                          </View>
+                        </View>
+                      </PressScale>
+                    );
+                  })
+                )}
+
+                {/* Clean Recent Exam Question PDFs Archive Section */}
+                <View style={[styles.surfaceCard, { backgroundColor: theme.card, borderColor: theme.border, marginTop: 4 }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                    <FileText size={17} color={theme.primary} />
+                    <Text style={{ color: theme.text, fontSize: 14.5, fontWeight: '900', flex: 1 }}>
+                      সাম্প্রতিক পরীক্ষার প্রশ্ন ও সমাধান PDF সংকলন
+                    </Text>
+                  </View>
+                  {RECENT_EXAM_PDF_CATALOG.slice(0, 4).map((rec) => (
+                    <PressScale
+                      key={rec.id}
+                      onPress={() =>
+                        setActiveExamPdfDoc({
+                          title: rec.titleBn,
+                          examPaper: materializeRecentExamPdf(rec.id),
+                        })
+                      }
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 10,
+                        paddingVertical: 11,
+                        paddingHorizontal: 12,
+                        borderRadius: 13,
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        backgroundColor: theme.inputBg,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <FileText size={17} color={theme.primary} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800' }} numberOfLines={1}>
+                          {rec.titleBn}
+                        </Text>
+                        <Text style={{ color: theme.textMuted, fontSize: 11.5 }} numberOfLines={1}>
+                          {rec.orgBn}
+                        </Text>
+                      </View>
+                      <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '800' }}>PDF →</Text>
+                    </PressScale>
+                  ))}
+                </View>
+              </ScrollView>
+
+              {/* Clean Collapsible Notification Preferences & Test Bottom Sheet */}
+              <Modal
+                visible={notifSettingsSheetOpen}
+                transparent
+                animationType="slide"
+                onRequestClose={() => setNotifSettingsSheetOpen(false)}
+              >
+                <View style={styles.sheetOverlay}>
+                  <Pressable style={{ flex: 1 }} onPress={() => setNotifSettingsSheetOpen(false)} />
+                  <View
+                    style={[
+                      styles.sheetBox,
+                      { backgroundColor: theme.card, paddingBottom: botPad + 16, maxHeight: '88%' },
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+                      <Text style={{ color: theme.text, fontSize: 16.5, fontWeight: '900', flex: 1 }}>
+                        নোটিফিকেশন সেটিংস ও টেস্ট
                       </Text>
+                      <Pressable
+                        onPress={() => setNotifSettingsSheetOpen(false)}
+                        style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
+                      >
+                        <X size={16} color={theme.text} />
+                      </Pressable>
                     </View>
-                  )}
-                </Pressable>
-              ))
-            )}
-          </ScrollView>
-        )}
+
+                    <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 12 }}>
+                      <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '800', marginBottom: 8 }}>
+                        কীভাবে চাকরির অ্যালার্ট পেতে চান?
+                      </Text>
+                      {(
+                        [
+                          {
+                            id: 'both' as const,
+                            bn: 'দুই ভাবেই (সামগ্রিক বিজ্ঞপ্তি + পদ অনুযায়ী)',
+                            subBn: 'সম্পূর্ণ সার্কুলার ও যোগ্যতার নির্দিষ্ট পদ—উভয় নোটিফিকেশন',
+                          },
+                          {
+                            id: 'post' as const,
+                            bn: 'শুধু পদ অনুযায়ী আলাদা নোটিফিকেশন',
+                            subBn: 'আপনার যোগ্যতার নির্দিষ্ট পদের নোটিফিকেশন',
+                          },
+                          {
+                            id: 'circular' as const,
+                            bn: 'শুধু সামগ্রিক নিয়োগ বিজ্ঞপ্তি',
+                            subBn: 'প্রতিটি প্রতিষ্ঠানের মূল বিজ্ঞপ্তি একসাথে',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = alertMode === opt.id;
+                        return (
+                          <Pressable
+                            key={opt.id}
+                            onPress={() => void persistAlertMode(opt.id)}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 10,
+                              padding: 12,
+                              borderRadius: 13,
+                              borderWidth: active ? 1.5 : 1,
+                              borderColor: active ? theme.primary : theme.border,
+                              backgroundColor: active ? theme.primarySoft : theme.inputBg,
+                              marginBottom: 8,
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: active ? theme.primary : theme.text, fontWeight: '800', fontSize: 13 }}>
+                                {opt.bn}
+                              </Text>
+                              <Text style={{ color: theme.textMuted, fontSize: 11.5, marginTop: 2 }}>{opt.subBn}</Text>
+                            </View>
+                            <CheckCircle2 size={17} color={active ? theme.primary : theme.textMuted} />
+                          </Pressable>
+                        );
+                      })}
+
+                      <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '800', marginTop: 10, marginBottom: 6 }}>
+                        ক্যাটাগরি অনুযায়ী অ্যালার্ট
+                      </Text>
+                      {([
+                        ['government', 'সরকারি চাকরি অ্যালার্ট'],
+                        ['bank', 'ব্যাংক চাকরি অ্যালার্ট'],
+                        ['private', 'বেসরকারি চাকরি অ্যালার্ট'],
+                        ['deadline', 'আবেদনের ডেডলাইন রিমাইন্ডার'],
+                        ['exam', 'সাম্প্রতিক পরীক্ষার প্রশ্ন PDF অ্যালার্ট'],
+                      ] as const).map(([k, bn]) => (
+                        <View key={k} style={styles.toggleRow}>
+                          <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '700', flex: 1 }}>{bn}</Text>
+                          <Switch
+                            value={notifSettings.categories[k] !== false}
+                            onValueChange={async (v) => {
+                              const next = { ...notifSettings, categories: { ...notifSettings.categories, [k]: v } };
+                              setNotifSettings(next);
+                              await apiFetch('/me/notification-settings', token, {
+                                method: 'PUT',
+                                body: JSON.stringify(next),
+                              }).catch(() => {});
+                            }}
+                            trackColor={{ false: theme.border, true: theme.primary }}
+                            thumbColor="#FFFFFF"
+                          />
+                        </View>
+                      ))}
+
+                      <View style={{ gap: 8, marginTop: 12 }}>
+                        <PressScale
+                          onPress={async () => {
+                            await ensureAndroidNotifSetup(true);
+                            const sampleJob = matchedJobs[0]?.job || jobs[0];
+                            await pushSystemAndInboxAlert({
+                              id: `test_job_${Date.now()}`,
+                              badge: 'যোগ্যতার নতুন সার্কুলার',
+                              title: sampleJob ? sampleJob.title : 'নতুন সরকারি নিয়োগ বিজ্ঞপ্তি প্রকাশিত',
+                              body: sampleJob
+                                ? `প্রতিষ্ঠান: ${sampleJob.organization || 'নিয়োগকারী সংস্থা'}${sampleJob.deadline ? `  •  শেষ তারিখ: ${sampleJob.deadline}` : ''}। মূল পিডিএফ সার্কুলার দেখতে ট্যাপ করুন।`
+                                : 'অ্যাপ বন্ধ থাকলেও প্রতিদিন ঠিক এই প্রিমিয়াম স্টাইলে আপনার ফোনে নোটিফিকেশন আসবে।',
+                              actionLabel: 'সার্কুলার খুলুন',
+                              jobUrl: sampleJob?.source_url || '',
+                              category: 'match',
+                            });
+                            setNotifSettingsSheetOpen(false);
+                          }}
+                          style={[styles.primaryCta, { backgroundColor: theme.primary }]}
+                        >
+                          <Bell size={15} color="#FFFFFF" />
+                          <Text style={styles.primaryCtaText}>নতুন ডিজাইনের সার্কুলার অ্যালার্ট টেস্ট করুন</Text>
+                        </PressScale>
+
+                        <PressScale
+                          onPress={async () => {
+                            await ensureAndroidNotifSetup(true);
+                            const pickIdx = Math.floor(Math.random() * RECENT_EXAM_PDF_CATALOG.length);
+                            const examRec = RECENT_EXAM_PDF_CATALOG[pickIdx];
+                            await pushSystemAndInboxAlert({
+                              id: `exam_pdf_${examRec.id}_${Date.now()}`,
+                              badge: 'সাম্প্রতিক পরীক্ষার প্রশ্ন PDF',
+                              title: examRec.titleBn,
+                              body: `${examRec.orgBn} — নোটিফিকেশনে ট্যাপ করলেই অ্যাপের ভেতরে সম্পূর্ণ প্রশ্নপত্র ও সমাধান PDF খুলবে।`,
+                              actionLabel: 'প্রশ্ন PDF খুলুন',
+                              examPdfId: examRec.id,
+                              category: 'exam_pdf',
+                            });
+                            setNotifSettingsSheetOpen(false);
+                          }}
+                          style={[
+                            styles.secondaryCta,
+                            { backgroundColor: theme.primarySoft, borderWidth: 1, borderColor: theme.primary },
+                          ]}
+                        >
+                          <FileText size={15} color={theme.primary} />
+                          <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 13.5, flexShrink: 1 }}>
+                            পরীক্ষার প্রশ্ন PDF নোটিফিকেশন টেস্ট করুন
+                          </Text>
+                        </PressScale>
+                      </View>
+                    </ScrollView>
+                  </View>
+                </View>
+              </Modal>
+            </View>
+          );
+        })()}
 
         {/* Detailed Top-to-Bottom Stacked-Box Profile & Qualifications Screen (ZERO Side-by-Side Inputs) */}
         {subRoute === 'প্রোফাইল' && (() => {
@@ -4335,8 +4652,8 @@ const styles = StyleSheet.create({
   topHeaderInner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, marginRight: 8 },
   headerLogo: { width: 30, height: 30, borderRadius: 8 },
-  headerBrand: { fontSize: 18, fontWeight: '900', letterSpacing: 0.2 },
-  headerTitle: { fontSize: 16, fontWeight: '800', flex: 1 },
+  headerBrand: { fontSize: 18, fontWeight: '900' },
+  headerTitle: { fontSize: 15.5, fontWeight: '800', flex: 1 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   iconBtn: { width: 35, height: 35, borderRadius: 18, alignItems: 'center', justifyContent: 'center', position: 'relative' },
   notifDot: {
@@ -4416,16 +4733,17 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
   secTitle: { fontSize: 16, fontWeight: '900' },
 
-  jobCard: { borderRadius: 18, borderWidth: 1, padding: 14, marginBottom: 11 },
+  jobCard: { borderRadius: 18, borderWidth: 1, padding: 15, marginBottom: 11 },
   jobCardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
   orgIconBox: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
-  pillMini: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
-  jobTitle: { fontSize: 15, fontWeight: '800', lineHeight: 21 },
-  jobOrg: { fontSize: 12, marginTop: 3, fontWeight: '600' },
+  pillMini: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 9 },
+  jobTitle: { fontSize: 15, fontWeight: '800', flexShrink: 1 },
+  jobOrg: { fontSize: 12.5, marginTop: 3, fontWeight: '600', flexShrink: 1 },
   jobMetaFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     borderTopWidth: 1,
     paddingTop: 10,
     marginTop: 11,
@@ -4461,21 +4779,21 @@ const styles = StyleSheet.create({
   },
   jobsSearchInput: { flex: 1, fontSize: 14, paddingVertical: 9 },
   filterBtn: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  modePill: { paddingHorizontal: 13, paddingVertical: 7, borderRadius: 18, marginRight: 8 },
-  sectorChip: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 14, borderWidth: 1, marginRight: 7 },
+  modePill: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18, marginRight: 8 },
+  sectorChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, borderWidth: 1, marginRight: 7 },
 
-  bottomBar: { flexDirection: 'row', borderTopWidth: 1, paddingTop: 6, paddingHorizontal: 2 },
-  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 2 },
-  tabPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 14 },
+  bottomBar: { flexDirection: 'row', borderTopWidth: 1, paddingTop: 7, paddingHorizontal: 4 },
+  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  tabPill: { paddingHorizontal: 11, paddingVertical: 4, borderRadius: 14 },
 
   drawerOverlay: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(15, 23, 42, 0.52)' },
-  drawerSheet: { width: '78%', maxWidth: 315, paddingHorizontal: 16 },
+  drawerSheet: { width: '80%', maxWidth: 320, paddingHorizontal: 16 },
   drawerHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 14, borderBottomWidth: 1 },
   drawerItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
 
   surfaceCard: { borderRadius: 18, borderWidth: 1, padding: 15, marginBottom: 12 },
   cardSubHead: { fontSize: 15, fontWeight: '800', marginBottom: 12 },
-  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 7 },
   primaryCta: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -4485,7 +4803,7 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     paddingHorizontal: 16,
   },
-  primaryCtaText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
+  primaryCtaText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14, flexShrink: 1, textAlign: 'center' },
   secondaryCta: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -4496,7 +4814,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   bigAvatar: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
-  fieldInput: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 10, fontSize: 14, marginBottom: 10 },
+  fieldInput: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 11, fontSize: 14, marginBottom: 11 },
   eduRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderTopWidth: 1, marginTop: 8 },
   logoutCardBtn: {
     flexDirection: 'row',

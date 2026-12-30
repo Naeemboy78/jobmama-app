@@ -887,15 +887,16 @@ export function QuizScreen({
             <Pressable
               onPress={() => setMegaFocusIndex(null)}
               style={{
-                paddingHorizontal: 9,
-                height: 27,
-                borderRadius: 14,
+                paddingHorizontal: 11,
+                minHeight: 32,
+                paddingVertical: 4,
+                borderRadius: 16,
                 backgroundColor: megaFocusIndex === null ? '#3B82F6' : '#1E293B',
                 alignItems: 'center',
                 justifyContent: 'center',
               }}
             >
-              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>সব পাতা</Text>
+              <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>সব পাতা</Text>
             </Pressable>
             {megaItems.map((qItem, idx) => {
               const p = megaAns[qItem.id];
@@ -933,10 +934,11 @@ export function QuizScreen({
                   key={qItem.id}
                   onPress={() => setMegaFocusIndex(isFocused ? null : idx)}
                   style={{
-                    minWidth: 28,
-                    height: 27,
-                    paddingHorizontal: 6,
-                    borderRadius: 14,
+                    minWidth: 32,
+                    minHeight: 32,
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: 16,
                     backgroundColor: bg,
                     borderWidth: isFocused ? 2 : 1,
                     borderColor: isFocused ? '#FFFFFF' : bd,
@@ -944,7 +946,7 @@ export function QuizScreen({
                     justifyContent: 'center',
                   }}
                 >
-                  <Text style={{ color: fg, fontSize: 11, fontWeight: '900' }}>{bnNum(idx + 1, 'bn')}</Text>
+                  <Text style={{ color: fg, fontSize: 11.5, fontWeight: '900' }}>{bnNum(idx + 1, 'bn')}</Text>
                 </Pressable>
               );
             })}
@@ -3373,7 +3375,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  primaryBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13 },
+  primaryBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13.5, flexShrink: 1, textAlign: 'center' },
   outlineBtn: {
     flex: 1,
     flexDirection: 'row',
@@ -3385,7 +3387,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  outlineBtnText: { fontWeight: '700', fontSize: 13 },
+  outlineBtnText: { fontWeight: '700', fontSize: 13, flexShrink: 1, textAlign: 'center' },
 
   modalHeader: {
     flexDirection: 'row',
@@ -3406,13 +3408,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 6,
     borderRadius: 13,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  chip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 18, marginRight: 8 },
+  chip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, marginRight: 8 },
   topicScopePill: {
     flexDirection: 'row',
     alignItems: 'center',

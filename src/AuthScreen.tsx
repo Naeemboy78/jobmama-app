@@ -83,18 +83,14 @@ export function SplashScreenView({ theme, lang }: { theme: AppTheme; lang: Lang 
             }}
           />
         </View>
-        <Animated.Text
-          style={[
-            styles.splashTitle,
-            {
-              opacity: title,
-              letterSpacing: title.interpolate({ inputRange: [0, 1], outputRange: [10, 1.5] }),
-              transform: [{ translateY: title.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }],
-            },
-          ]}
+        <Animated.View
+          style={{
+            opacity: title,
+            transform: [{ translateY: title.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }],
+          }}
         >
-          JobMama
-        </Animated.Text>
+          <Text style={styles.splashTitle}>JobMama</Text>
+        </Animated.View>
         <Animated.View
           style={{
             height: 2,
@@ -104,9 +100,11 @@ export function SplashScreenView({ theme, lang }: { theme: AppTheme; lang: Lang 
             width: line.interpolate({ inputRange: [0, 1], outputRange: [0, 150] }),
           }}
         />
-        <Animated.Text style={[styles.splashSub, { opacity: sub }]}>
-          {tr(lang, 'আপনার ক্যারিয়ার সঙ্গী', 'Your Career Companion')}
-        </Animated.Text>
+        <Animated.View style={{ opacity: sub }}>
+          <Text style={styles.splashSub}>
+            {tr(lang, 'আপনার ক্যারিয়ার সঙ্গী', 'Your Career Companion')}
+          </Text>
+        </Animated.View>
         <ActivityIndicator size="small" color="#A5B4FC" style={{ marginTop: 30 }} />
       </View>
     </GradientBox>
@@ -715,21 +713,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 20,
   },
-  splashTitle: { color: '#FFFFFF', fontSize: 34, fontWeight: '900' },
-  splashSub: { color: '#C7D2FE', fontSize: 14, fontWeight: '600', marginTop: 12, letterSpacing: 0.4 },
+  splashTitle: { color: '#FFFFFF', fontSize: 32, fontWeight: '900' },
+  splashSub: { color: '#C7D2FE', fontSize: 14.5, fontWeight: '600', marginTop: 12 },
 
-  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, gap: 10 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 },
   brandIconWrap: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
   brandIcon: { width: 40, height: 40, borderRadius: 12 },
   brandName: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
-  brandTag: { color: '#A5B4FC', fontSize: 11, fontWeight: '600' },
+  brandTag: { color: '#A5B4FC', fontSize: 11.5, fontWeight: '600' },
   topBtns: { flexDirection: 'row', gap: 8 },
   glassBtn: {
-    height: 36,
-    minWidth: 36,
-    paddingHorizontal: 12,
-    borderRadius: 18,
+    minHeight: 38,
+    minWidth: 38,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 19,
     backgroundColor: 'rgba(255,255,255,0.1)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.16)',
@@ -744,14 +743,14 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     gap: 6,
     backgroundColor: 'rgba(255,255,255,0.12)',
-    paddingHorizontal: 11,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 20,
-    marginBottom: 14,
+    marginBottom: 12,
   },
-  heroPillText: { color: '#E0E7FF', fontSize: 11.5, fontWeight: '700' },
-  heroTitle: { color: '#FFFFFF', fontSize: 28, fontWeight: '900', lineHeight: 38, marginBottom: 10 },
-  heroSub: { color: '#C7D2FE', fontSize: 13.5, lineHeight: 21 },
+  heroPillText: { color: '#E0E7FF', fontSize: 12, fontWeight: '700' },
+  heroTitle: { color: '#FFFFFF', fontSize: 25, fontWeight: '900', lineHeight: 39, marginBottom: 10 },
+  heroSub: { color: '#C7D2FE', fontSize: 13.5, lineHeight: 22 },
 
   glassCard: {
     borderRadius: 26,
@@ -792,11 +791,11 @@ const styles = StyleSheet.create({
   googleCtaText: { color: '#1E1B4B', fontSize: 15.5, fontWeight: '800' },
   privacyNote: { color: '#A5B4FC', fontSize: 11.5, textAlign: 'center', marginTop: 13, lineHeight: 17 },
 
-  setupTitle: { color: '#FFFFFF', fontSize: 23, fontWeight: '900', marginBottom: 4 },
-  setupSub: { color: '#C7D2FE', fontSize: 13, lineHeight: 19 },
-  formCard: { borderRadius: 22, borderWidth: 1, padding: 18 },
+  setupTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '900', lineHeight: 33, marginBottom: 6 },
+  setupSub: { color: '#C7D2FE', fontSize: 13, lineHeight: 21 },
+  formCard: { borderRadius: 20, borderWidth: 1, padding: 16 },
   label: { fontSize: 13, fontWeight: '700', marginBottom: 6 },
-  input: { borderRadius: 13, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 11, fontSize: 14, marginBottom: 12 },
+  input: { borderRadius: 13, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 12, fontSize: 14, marginBottom: 13 },
   levelChip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 20, borderWidth: 1, marginRight: 8 },
   saveCta: { borderRadius: 15, paddingVertical: 15, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginTop: 6 },
   saveCtaText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },

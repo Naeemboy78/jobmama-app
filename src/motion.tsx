@@ -254,39 +254,31 @@ export function PulseRing({ size, color = 'rgba(165,180,252,0.5)' }: { size: num
   );
 }
 
-/* ────────────── Typewriter-style word-by-word cinematic title ────────────── */
+/* ────────────── Smooth Bengali-safe title reveal (preserves single-paragraph HarfBuzz shaping) ────────────── */
 export function CinematicTitle({
   text,
   style,
-  delay = 200,
-  step = 90,
+  delay = 180,
 }: {
   text: string;
   style?: StyleProp<TextStyle>;
   delay?: number;
   step?: number;
 }) {
-  const words = text.split(/(\s+)/);
-  return (
-    <Text style={style}>
-      {words.map((w, i) =>
-        /^\s+$/.test(w) ? (
-          <Text key={i}>{w}</Text>
-        ) : (
-          <WordFade key={i} word={w} delay={delay + i * step} />
-        )
-      )}
-    </Text>
-  );
-}
-
-function WordFade({ word, delay }: { word: string; delay: number }) {
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    Animated.timing(v, { toValue: 1, duration: 520, delay, easing: CINE, useNativeDriver: true }).start();
+    Animated.timing(v, { toValue: 1, duration: 560, delay, easing: CINE, useNativeDriver: true }).start();
   }, [v, delay]);
-  // Nested Text can't animate transforms reliably; opacity via Animated.Text works.
-  return <Animated.Text style={{ opacity: v }}>{word}</Animated.Text>;
+  return (
+    <Animated.View
+      style={{
+        opacity: v,
+        transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
+      }}
+    >
+      <Text style={style}>{text}</Text>
+    </Animated.View>
+  );
 }
 
 /* ────────────── Animated number count-up ────────────── */
