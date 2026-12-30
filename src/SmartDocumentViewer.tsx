@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Linking,
   Modal,
+  NativeModules,
   Platform,
   Pressable,
   Share,
@@ -13,7 +15,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { ArrowLeft, ExternalLink, FileText, RefreshCw, Share2 } from 'lucide-react-native';
+import { ArrowLeft, Download, ExternalLink, FileText, RefreshCw, Share2 } from 'lucide-react-native';
 import { API_URL } from './api';
 import {
   examPaperPdfHtml,
@@ -124,10 +126,13 @@ export function SmartDocumentViewerModal({
   const [urlHistory, setUrlHistory] = useState<string[]>([]);
   const [resolved, setResolved] = useState<ResolvedView>({ kind: 'loading' });
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const cachedB64Ref = useRef<string | null>(null);
 
   useEffect(() => {
     setActiveUrl(doc?.url || '');
     setUrlHistory([]);
+    cachedB64Ref.current = null;
   }, [doc]);
 
   const navigateToNestedDoc = useCallback(
@@ -231,6 +236,7 @@ export function SmartDocumentViewerModal({
             });
           } else {
             const b64 = uint8ToBase64(bytes);
+            cachedB64Ref.current = b64;
             setResolved({
               kind: 'html',
               html: pdfJsReaderHtml(targetUrl, doc.title || 'Job Circular PDF', {
@@ -245,6 +251,7 @@ export function SmartDocumentViewerModal({
         const imgMime = detectImageMime(bytes, ct);
         if (imgMime) {
           const b64 = uint8ToBase64(bytes);
+          cachedB64Ref.current = b64;
           setResolved({
             kind: 'html',
             html: imageZoomViewerHtml(`data:${imgMime};base64,${b64}`, doc.title || 'Circular Image'),
@@ -314,6 +321,64 @@ export function SmartDocumentViewerModal({
     }
   };
 
+  const handleDownloadWatermarkedPdf = useCallback(async () => {
+    if (!doc || downloadingPdf) return;
+    const bgMod = (NativeModules as any)?.JobMamaBg;
+    if (Platform.OS !== 'android' || !bgMod?.downloadWatermarkedPdf) {
+      if (activeUrl) {
+        void Linking.openURL(activeUrl);
+      }
+      return;
+    }
+
+    setDownloadingPdf(true);
+    try {
+      let res: { fileName: string; uri: string; displayPath: string; pageCount: number };
+      if (doc.examPaper) {
+        res = await bgMod.downloadWatermarkedExamPdf(JSON.stringify(doc.examPaper));
+      } else {
+        const targetDownloadUrl =
+          (resolved.kind === 'web' || resolved.kind === 'html') && resolved.detectedPdfUrl
+            ? resolved.detectedPdfUrl
+            : activeUrl || doc.url || '';
+        const useCached = targetDownloadUrl === activeUrl ? cachedB64Ref.current : null;
+        const authForUrl = targetDownloadUrl.startsWith(API_URL) ? token || '' : '';
+        res = await bgMod.downloadWatermarkedPdf(
+          targetDownloadUrl,
+          doc.title || 'JobMama_Circular',
+          authForUrl,
+          useCached
+        );
+      }
+
+      Alert.alert(
+        'লগো ও জলছাপসহ PDF ডাউনলোড সম্পন্ন!',
+        `ফাইল: ${res.fileName}\nমোট পাতা: ${res.pageCount}টি\nসেভ হয়েছে: ${res.displayPath}\n\nপ্রতিটি পাতায় JobMama লগো ও jobmama.pages.dev জলছাপ যুক্ত করা হয়েছে।`,
+        [
+          { text: 'ঠিক আছে', style: 'cancel' },
+          {
+            text: 'PDF খুলুন',
+            onPress: () => {
+              if (res.uri && bgMod.openSavedPdf) {
+                void bgMod.openSavedPdf(res.uri).catch(() => {});
+              }
+            },
+          },
+        ]
+      );
+    } catch (err: any) {
+      const msg = String(err?.message || 'পিডিএফটি ডাউনলোড করা যায়নি।');
+      Alert.alert('PDF ডাউনলোড হয়নি', msg, [
+        { text: 'বন্ধ করুন', style: 'cancel' },
+        ...(activeUrl
+          ? [{ text: 'ব্রাউজারে খুলুন', onPress: () => void Linking.openURL(activeUrl) }]
+          : []),
+      ]);
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }, [activeUrl, doc, downloadingPdf, resolved, token]);
+
   const detectedPdf =
     (resolved.kind === 'web' || resolved.kind === 'html') && resolved.detectedPdfUrl
       ? resolved.detectedPdfUrl
@@ -334,6 +399,21 @@ export function SmartDocumentViewerModal({
           </Pressable>
 
           <View style={st.actions}>
+            <Pressable
+              onPress={() => void handleDownloadWatermarkedPdf()}
+              disabled={downloadingPdf}
+              style={[st.downloadBtn, downloadingPdf && { opacity: 0.65 }]}
+              hitSlop={6}
+            >
+              {downloadingPdf ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Download size={14} color="#FFFFFF" />
+              )}
+              <Text style={st.downloadBtnText}>
+                {downloadingPdf ? 'সেভ হচ্ছে…' : 'PDF সেভ'}
+              </Text>
+            </Pressable>
             {!doc?.examPaper && (
               <Pressable onPress={() => setReloadNonce((n) => n + 1)} style={st.iconChip} hitSlop={6}>
                 <RefreshCw size={15} color="#CBD5E1" />
@@ -466,6 +546,20 @@ const st = StyleSheet.create({
     backgroundColor: '#1E293B',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  downloadBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 11,
+    backgroundColor: '#155EEF',
+  },
+  downloadBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '800',
   },
   pdfDetectBar: {
     flexDirection: 'row',

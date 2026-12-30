@@ -2,15 +2,19 @@ package com.jobmama.app.bg
 
 import android.content.Context
 import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.uimanager.ViewManager
+import java.util.concurrent.Executors
 
 class JobMamaBgModule(private val reactCtx: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactCtx) {
+
+    private val pdfExecutor = Executors.newSingleThreadExecutor()
 
     override fun getName(): String = "JobMamaBg"
 
@@ -72,6 +76,67 @@ class JobMamaBgModule(private val reactCtx: ReactApplicationContext) :
             promise.resolve(json)
         } catch (_: Throwable) {
             promise.resolve("[]")
+        }
+    }
+
+    @ReactMethod
+    fun downloadWatermarkedPdf(
+        sourceUrl: String?,
+        title: String?,
+        authToken: String?,
+        base64Data: String?,
+        promise: Promise
+    ) {
+        pdfExecutor.execute {
+            try {
+                val res = JobMamaPdfExporter.exportCircularOrImagePdf(
+                    context = reactCtx.applicationContext,
+                    sourceUrl = sourceUrl,
+                    title = title ?: "JobMama_Circular",
+                    authToken = authToken,
+                    base64Data = base64Data
+                )
+                val map = Arguments.createMap().apply {
+                    putString("fileName", res.fileName)
+                    putString("uri", res.uriString)
+                    putString("displayPath", res.displayPath)
+                    putInt("pageCount", res.pageCount)
+                }
+                promise.resolve(map)
+            } catch (t: Throwable) {
+                promise.reject("PDF_EXPORT_ERR", t.message ?: "পিডিএফ ডাউনলোড করা যায়নি।", t)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun downloadWatermarkedExamPdf(paperJson: String, promise: Promise) {
+        pdfExecutor.execute {
+            try {
+                val res = JobMamaPdfExporter.exportExamPaperPdf(
+                    context = reactCtx.applicationContext,
+                    paperJson = paperJson
+                )
+                val map = Arguments.createMap().apply {
+                    putString("fileName", res.fileName)
+                    putString("uri", res.uriString)
+                    putString("displayPath", res.displayPath)
+                    putInt("pageCount", res.pageCount)
+                }
+                promise.resolve(map)
+            } catch (t: Throwable) {
+                promise.reject("EXAM_PDF_EXPORT_ERR", t.message ?: "প্রশ্নপত্র পিডিএফ তৈরি করা যায়নি।", t)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun openSavedPdf(uriString: String, promise: Promise) {
+        try {
+            val ok = JobMamaPdfExporter.openSavedPdf(reactCtx.applicationContext, uriString)
+            promise.resolve(ok)
+        } catch (_: Throwable) {
+            promise.resolve(false)
         }
     }
 }
