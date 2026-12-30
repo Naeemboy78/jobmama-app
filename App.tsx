@@ -1808,15 +1808,12 @@ function JobMamaShell() {
                 <Menu size={19} color={theme.text} />
               </Pressable>
               <Image source={require('./assets/jobmama-icon.png')} style={styles.headerLogo} />
-              <Text style={[styles.headerBrand, { color: theme.text }]}>JobMama</Text>
+              <Text style={[styles.headerBrand, { color: theme.text }]} numberOfLines={1}>JobMama</Text>
             </View>
           )}
 
           <View style={styles.headerRight}>
             <HeaderCreditPill lang={lang} dark={dark} />
-            <Pressable onPress={toggleTheme} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
-              {dark ? <Sun size={17} color={theme.warning} /> : <Moon size={17} color={theme.textSub} />}
-            </Pressable>
             <Pressable
               onPress={() => setSubRoute('নোটিফিকেশন')}
               style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
@@ -4819,11 +4816,11 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   topHeader: { borderBottomWidth: 1, paddingHorizontal: 14, paddingBottom: 10 },
   topHeaderInner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, marginRight: 8 },
-  headerLogo: { width: 30, height: 30, borderRadius: 8 },
-  headerBrand: { fontSize: 18, fontWeight: '900' },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, marginRight: 6 },
+  headerLogo: { width: 28, height: 28, borderRadius: 8 },
+  headerBrand: { fontSize: 16.5, fontWeight: '900' },
   headerTitle: { fontSize: 15.5, fontWeight: '800', flex: 1 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   iconBtn: { width: 35, height: 35, borderRadius: 18, alignItems: 'center', justifyContent: 'center', position: 'relative' },
   notifDot: {
     position: 'absolute',
