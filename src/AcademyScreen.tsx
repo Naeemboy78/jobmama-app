@@ -77,6 +77,21 @@ const SAVED_STORE_KEY = 'jm-academy-saved-v1';
 const NOTES_STORE_KEY = 'jm-academy-notes-v1';
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
+const MINOR_EN_WORDS = new Set(['and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'by', 'into', 'from', 'the', 'a', 'an']);
+
+function polishEnglishHeading(rawEn?: string, fallback?: string): string {
+  const src = String(rawEn || fallback || '').trim();
+  if (!src) return 'English Topic';
+  return src
+    .split(/\s+/)
+    .map((word, idx) => {
+      if (!/^[a-z]/.test(word)) return word;
+      if (idx > 0 && MINOR_EN_WORDS.has(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
+
 export function AcademyScreen({
   token,
   theme,
@@ -202,6 +217,48 @@ export function AcademyScreen({
   const subtracks = track?.subtracks || [];
   const activeSub = subtracks.find((st) => st.key === subtrack) || null;
 
+  // Every English subject AND all its descendant chapters/units/topics must always display in proper English!
+  const englishNodeIds = useMemo(() => {
+    const set = new Set<string>();
+    const rootSubjects = tree.length
+      ? tree
+      : nodes.filter((n) => !n.parent_id || n.node_type === 'subject');
+
+    const childrenMap = new Map<string, Node[]>();
+    for (const n of nodes) {
+      if (n.parent_id) {
+        if (!childrenMap.has(n.parent_id)) childrenMap.set(n.parent_id, []);
+        childrenMap.get(n.parent_id)!.push(n);
+      }
+    }
+
+    const markSubtree = (n: Node) => {
+      if (set.has(n.node_id)) return;
+      set.add(n.node_id);
+      for (const c of n.children || []) markSubtree(c);
+      for (const c of childrenMap.get(n.node_id) || []) markSubtree(c);
+    };
+
+    for (const sub of rootSubjects) {
+      const probe = `${sub.title_en || ''} ${sub.title_bn || ''} ${sub.node_id || ''}`;
+      if (/\benglish\b|ইংরেজি/i.test(probe)) {
+        markSubtree(sub);
+      }
+    }
+    return set;
+  }, [nodes, tree]);
+
+  const labelForNode = useCallback(
+    (node?: Node | null): string => {
+      if (!node) return '';
+      if (lang === 'en' || englishNodeIds.has(node.node_id)) {
+        return polishEnglishHeading(node.title_en, node.title_bn);
+      }
+      return node.title_bn || node.title_en || '';
+    },
+    [englishNodeIds, lang]
+  );
+
   const { structuredSubjects, flatTopics } = useMemo(() => {
     const rootSubjects = tree.length
       ? tree
@@ -269,10 +326,11 @@ export function AcademyScreen({
         }
 
         if (looseTopics.length) {
+          const isEngSubj = englishNodeIds.has(subj.node_id);
           chapters.unshift({
             id: `${subj.node_id}-general`,
-            title_bn: 'মূল টপিকসমূহ',
-            title_en: 'Core Topics',
+            title_bn: isEngSubj ? 'Core English Topics' : 'মূল টপিকসমূহ',
+            title_en: 'Core English Topics',
             topics: looseTopics,
           });
         }
@@ -292,7 +350,7 @@ export function AcademyScreen({
       .filter((g) => g.chapters.length > 0);
 
     return { structuredSubjects: groups, flatTopics: allOrderedTopics };
-  }, [tree, nodes, activeSub, subjectId, search, onlyWithVideo, videoCountByNode]);
+  }, [tree, nodes, activeSub, subjectId, search, onlyWithVideo, videoCountByNode, englishNodeIds]);
 
   const allSubjectsForFilter = useMemo(() => {
     const roots = tree.length ? tree : nodes.filter((n) => !n.parent_id || n.node_type === 'subject');
@@ -544,7 +602,7 @@ export function AcademyScreen({
                 onPress={() => setSubjectId(sub.node_id)}
               >
                 <Text style={{ color: on ? theme.primary : theme.textSub, fontSize: 12.5, fontWeight: '800' }}>
-                  {lang === 'en' ? sub.title_en : sub.title_bn}
+                  {labelForNode(sub)}
                 </Text>
               </Pressable>
             );
@@ -614,19 +672,21 @@ export function AcademyScreen({
           </Text>
         </View>
       ) : (
-        structuredSubjects.map(({ subject, chapters }) => (
+        structuredSubjects.map(({ subject, chapters }) => {
+          const isEngSubj = englishNodeIds.has(subject.node_id);
+          return (
           <View
             key={subject.node_id}
             style={[s.subjectCard, { backgroundColor: theme.card, borderColor: theme.border }]}
           >
             <Text style={[s.subjectHeading, { color: theme.primary }]}>
-              📚 {lang === 'en' ? subject.title_en : subject.title_bn}
+              📚 {labelForNode(subject)}
             </Text>
 
             {chapters.map((ch) => (
               <View key={ch.id} style={[s.chapterBlock, { borderTopColor: theme.border }]}>
                 <Text style={[s.chapterHeading, { color: theme.text }]}>
-                  {lang === 'en' ? ch.title_en : ch.title_bn}
+                  {lang === 'en' || isEngSubj ? polishEnglishHeading(ch.title_en, ch.title_bn) : ch.title_bn}
                 </Text>
 
                 {ch.topics.map((tp) => {
@@ -652,7 +712,7 @@ export function AcademyScreen({
                       )}
                       <View style={{ flex: 1 }}>
                         <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '700' }}>
-                          {lang === 'en' ? tp.title_en : tp.title_bn}
+                          {labelForNode(tp)}
                         </Text>
                       </View>
                       {vidCount > 0 ? (
@@ -672,7 +732,8 @@ export function AcademyScreen({
               </View>
             ))}
           </View>
-        ))
+          );
+        })
       )}
 
       {/* Video Classroom Modal */}
@@ -697,7 +758,7 @@ export function AcademyScreen({
                 {activeExamObj ? (lang === 'en' ? activeExamObj.name_en : activeExamObj.name_bn) : 'JobMama Academy'}
               </Text>
               <Text style={s.modalHead} numberOfLines={1}>
-                {lang === 'en' ? activeTopic?.title_en : activeTopic?.title_bn}
+                {labelForNode(activeTopic)}
               </Text>
             </View>
             <Pressable
@@ -893,7 +954,7 @@ export function AcademyScreen({
                     const tp = activeTopic;
                     setActiveTopic(null);
                     setActiveVideoId('');
-                    onStartPractice(examId, tp.node_id, tp.title_bn);
+                    onStartPractice(examId, tp.node_id, labelForNode(tp));
                   }}
                   style={[s.modalPracticeBtn, { flex: 1 }]}
                 >

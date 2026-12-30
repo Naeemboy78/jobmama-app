@@ -388,41 +388,56 @@ export function SmartDocumentViewerModal({
             )}
           </View>
         ) : (
-          <WebView
-            key={`${resolved.kind}-${activeUrl}-${reloadNonce}`}
-            originWhitelist={['*']}
-            source={
-              resolved.kind === 'html'
-                ? { baseUrl: 'https://jobmama.pages.dev', html: resolved.html }
-                : { uri: resolved.uri }
-            }
-            style={{ flex: 1, backgroundColor: '#0B1120' }}
-            scalesPageToFit
-            builtInZoomControls
-            displayZoomControls={false}
-            javaScriptEnabled
-            domStorageEnabled
-            mixedContentMode="always"
-            setSupportMultipleWindows={false}
-            onFileDownload={({ nativeEvent }) => {
-              if (nativeEvent?.downloadUrl) {
-                navigateToNestedDoc(nativeEvent.downloadUrl);
+          <View style={{ flex: 1 }}>
+            <WebView
+              key={`${resolved.kind}-${activeUrl}-${reloadNonce}`}
+              originWhitelist={['*']}
+              source={
+                resolved.kind === 'html'
+                  ? { baseUrl: 'https://jobmama.pages.dev', html: resolved.html }
+                  : { uri: resolved.uri }
               }
-            }}
-            onShouldStartLoadWithRequest={(req) => {
-              const u = req.url || '';
-              if (
-                resolved.kind === 'web' &&
-                u !== activeUrl &&
-                !u.startsWith('https://docs.google.com/gview') &&
-                /\.(pdf|jpg|jpeg|png|webp)($|\?|#)/i.test(u)
-              ) {
-                navigateToNestedDoc(u);
-                return false;
-              }
-              return true;
-            }}
-          />
+              style={{ flex: 1, backgroundColor: '#0B1120' }}
+              scalesPageToFit
+              builtInZoomControls
+              displayZoomControls={false}
+              javaScriptEnabled
+              domStorageEnabled
+              mixedContentMode="always"
+              setSupportMultipleWindows={false}
+              onFileDownload={({ nativeEvent }) => {
+                if (nativeEvent?.downloadUrl) {
+                  navigateToNestedDoc(nativeEvent.downloadUrl);
+                }
+              }}
+              onShouldStartLoadWithRequest={(req) => {
+                const u = req.url || '';
+                if (
+                  resolved.kind === 'web' &&
+                  u !== activeUrl &&
+                  !u.startsWith('https://docs.google.com/gview') &&
+                  /\.(pdf|jpg|jpeg|png|webp)($|\?|#)/i.test(u)
+                ) {
+                  navigateToNestedDoc(u);
+                  return false;
+                }
+                return true;
+              }}
+            />
+
+            {/* Non-interactive professional watermark overlay for external/cloud-rendered circular views */}
+            {resolved.kind === 'web' && (
+              <View pointerEvents="none" style={st.webWmContainer}>
+                <View style={st.webWmCenterWrap}>
+                  <Text style={st.webWmDiagText}>jobmama.pages.dev</Text>
+                  <Text style={st.webWmDiagSub}>JOBMAMA OFFICIAL ARCHIVE</Text>
+                </View>
+                <View style={st.webWmRibbon}>
+                  <Text style={st.webWmRibbonText}>JobMama Verified Circular  •  jobmama.pages.dev</Text>
+                </View>
+              </View>
+            )}
+          </View>
         )}
       </View>
     </Modal>
@@ -474,5 +489,43 @@ const st = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 11,
     borderRadius: 12,
+  },
+  webWmContainer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    justifyContent: 'space-between',
+  },
+  webWmCenterWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    transform: [{ rotate: '-30deg' }],
+  },
+  webWmDiagText: {
+    color: 'rgba(21, 94, 239, 0.12)',
+    fontSize: 28,
+    fontWeight: '900',
+  },
+  webWmDiagSub: {
+    color: 'rgba(15, 39, 71, 0.08)',
+    fontSize: 12,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  webWmRibbon: {
+    backgroundColor: 'rgba(248, 250, 252, 0.9)',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(21, 94, 239, 0.22)',
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
+  webWmRibbonText: {
+    color: '#155EEF',
+    fontSize: 11,
+    fontWeight: '800',
   },
 });

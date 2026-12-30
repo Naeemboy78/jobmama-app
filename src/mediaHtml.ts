@@ -195,6 +195,57 @@ export function pdfJsReaderHtml(
       return arr;
     }
 
+    function stampProfessionalWatermark(ctx, w, h) {
+      try {
+        ctx.save();
+        var diag = Math.sqrt(w * w + h * h);
+        var mainFontPx = Math.max(20, Math.round(w * 0.042));
+        var subFontPx = Math.max(10, Math.round(mainFontPx * 0.44));
+        var stepX = Math.max(260, Math.round(w * 0.56));
+        var stepY = Math.max(210, Math.round(h * 0.28));
+
+        ctx.translate(w / 2, h / 2);
+        ctx.rotate(-30 * Math.PI / 180);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (var y = -diag; y <= diag; y += stepY) {
+          var rowShift = (Math.round(y / stepY) % 2) * Math.round(stepX * 0.45);
+          for (var x = -diag; x <= diag; x += stepX) {
+            var cx = x + rowShift;
+            ctx.font = '800 ' + mainFontPx + 'px system-ui, -apple-system, sans-serif';
+            ctx.fillStyle = 'rgba(21, 94, 239, 0.095)';
+            ctx.fillText('jobmama.pages.dev', cx, y);
+
+            ctx.font = '700 ' + subFontPx + 'px system-ui, -apple-system, sans-serif';
+            ctx.fillStyle = 'rgba(15, 39, 71, 0.07)';
+            ctx.fillText('JOBMAMA OFFICIAL ARCHIVE', cx, y + Math.round(mainFontPx * 0.78));
+          }
+        }
+        ctx.restore();
+
+        // Crisp official bottom-margin verification ribbon
+        ctx.save();
+        var barH = Math.max(22, Math.round(w * 0.032));
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.92)';
+        ctx.fillRect(0, h - barH, w, barH);
+        ctx.strokeStyle = 'rgba(21, 94, 239, 0.22)';
+        ctx.lineWidth = Math.max(1, Math.round(w * 0.0015));
+        ctx.beginPath();
+        ctx.moveTo(0, h - barH);
+        ctx.lineTo(w, h - barH);
+        ctx.stroke();
+
+        var footPx = Math.max(11, Math.round(barH * 0.5));
+        ctx.font = '800 ' + footPx + 'px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = 'rgba(21, 94, 239, 0.78)';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('JobMama Verified Document  •  jobmama.pages.dev', w / 2, h - barH / 2);
+        ctx.restore();
+      } catch (wmErr) {}
+    }
+
     function renderSingleCanvas(num, container, myToken) {
       return pdfDoc.getPage(num).then(function(page) {
         if (myToken !== renderToken) return;
@@ -215,10 +266,12 @@ export function pdfJsReaderHtml(
         if (pdfDoc.numPages > 1) {
           var tag = document.createElement('div');
           tag.className = 'pageTag';
-          tag.textContent = 'পাতা ' + num + ' / ' + pdfDoc.numPages;
+          tag.textContent = 'পাতা ' + num + ' / ' + pdfDoc.numPages + '  •  jobmama.pages.dev';
           container.appendChild(tag);
         }
-        return page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+        return page.render({ canvasContext: ctx, viewport: renderVp }).promise.then(function() {
+          stampProfessionalWatermark(ctx, canvas.width, canvas.height);
+        });
       });
     }
 
@@ -339,6 +392,9 @@ export function pdfJsReaderHtml(
 export function imageZoomViewerHtml(imageUri: string, title = 'Circular Image'): string {
   const safeSrc = JSON.stringify(imageUri);
   const safeTitle = String(title).replace(/[<>&"]/g, '');
+  const wmSvg = encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="210" viewBox="0 0 300 210"><g transform="rotate(-30 150 105)"><text x="150" y="98" text-anchor="middle" font-family="system-ui,sans-serif" font-size="20" font-weight="800" fill="rgba(21,94,239,0.12)">jobmama.pages.dev</text><text x="150" y="118" text-anchor="middle" font-family="system-ui,sans-serif" font-size="9.5" font-weight="700" fill="rgba(15,39,71,0.09)">JOBMAMA OFFICIAL CIRCULAR</text></g></svg>`
+  );
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -359,26 +415,47 @@ export function imageZoomViewerHtml(imageUri: string, title = 'Circular Image'):
     border-radius: 8px; padding: 6px 11px; font-size: 12.5px; font-weight: 800;
   }
   #wrap { width: 100%; overflow: auto; padding: 10px 6px 40px; text-align: center; }
-  img { width: 100%; height: auto; border-radius: 6px; background: #fff; box-shadow: 0 8px 24px rgba(0,0,0,0.45); transform-origin: top left; }
+  #cardStage {
+    position: relative; display: inline-block; width: 100%;
+    border-radius: 6px; overflow: hidden; background: #fff;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+  img { width: 100%; height: auto; display: block; }
+  .wmLayer {
+    position: absolute; inset: 0; pointer-events: none;
+    background-image: url("data:image/svg+xml,${wmSvg}");
+    background-repeat: repeat;
+  }
+  .wmFooter {
+    background: #f8fafc; border-top: 1px solid rgba(21,94,239,0.22);
+    color: #155eef; font-size: 11px; font-weight: 800; padding: 5px 10px; text-align: center;
+  }
 </style>
 </head>
 <body>
   <div class="toolbar">
-    <span style="font-size:12px;font-weight:800;color:#93c5fd">ছবি সার্কুলার ভিউয়ার (পিঞ্চ জুম সচল)</span>
+    <span style="font-size:12px;font-weight:800;color:#93c5fd">ছবি সার্কুলার ভিউয়ার • jobmama.pages.dev</span>
     <div class="group">
       <button id="out">−</button>
       <span id="zl" style="font-size:12px;font-weight:800;min-width:44px;text-align:center">100%</span>
       <button id="in">+</button>
     </div>
   </div>
-  <div id="wrap"><img id="pic" alt="Circular" /></div>
+  <div id="wrap">
+    <div id="cardStage">
+      <img id="pic" alt="Circular" />
+      <div class="wmLayer"></div>
+      <div class="wmFooter">JobMama Verified Circular  •  jobmama.pages.dev</div>
+    </div>
+  </div>
   <script>
     var z = 100;
+    var stage = document.getElementById('cardStage');
     var img = document.getElementById('pic');
     var zl = document.getElementById('zl');
     img.src = ${safeSrc};
     function apply() {
-      img.style.width = z + '%';
+      stage.style.width = z + '%';
       zl.textContent = z + '%';
     }
     document.getElementById('in').onclick = function() { if (z < 350) { z += 25; apply(); } };
@@ -390,6 +467,9 @@ export function imageZoomViewerHtml(imageUri: string, title = 'Circular Image'):
 
 export function examPaperPdfHtml(paper: ExamPdfPaperPayload): string {
   const safeJson = JSON.stringify(paper).replace(/</g, '\\u003c');
+  const paperWmSvg = encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="220" viewBox="0 0 320 220"><g transform="rotate(-30 160 110)"><text x="160" y="104" text-anchor="middle" font-family="system-ui,sans-serif" font-size="21" font-weight="800" fill="rgba(21,94,239,0.085)">jobmama.pages.dev</text><text x="160" y="123" text-anchor="middle" font-family="system-ui,sans-serif" font-size="9.5" font-weight="700" fill="rgba(15,39,71,0.06)">JOBMAMA OFFICIAL QUESTION BANK</text></g></svg>`
+  );
   return `<!DOCTYPE html>
 <html lang="bn">
 <head>
@@ -397,7 +477,7 @@ export function examPaperPdfHtml(paper: ExamPdfPaperPayload): string {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4,user-scalable=yes" />
 <title>${paper.titleBn.replace(/[<>&"]/g, '')}</title>
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { background: #0f172a; color: #0f172a; font-family: system-ui, -apple-system, 'Noto Sans Bengali', sans-serif; padding: 0 0 36px; }
   .bar {
     position: sticky; top: 0; z-index: 30;
@@ -411,10 +491,20 @@ export function examPaperPdfHtml(paper: ExamPdfPaperPayload): string {
   }
   .bar button.primary { background: #2563eb; border-color: #3b82f6; }
   .sheet {
-    max-width: 780px; margin: 12px auto; background: #ffffff;
+    position: relative; overflow: hidden;
+    max-width: 780px; margin: 12px auto;
+    background-color: #ffffff;
+    background-image: url("data:image/svg+xml,${paperWmSvg}");
+    background-repeat: repeat;
     border-radius: 10px; padding: 18px 15px 26px;
     box-shadow: 0 12px 34px rgba(0,0,0,0.45);
     width: calc(100% - 16px);
+  }
+  .wmTopRibbon {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; font-weight: 800; color: #155eef;
+    background: rgba(239,246,255,0.88); border: 1px solid #bfdbfe;
+    border-radius: 6px; padding: 4px 10px; margin-bottom: 11px;
   }
   .head {
     text-align: center; border-bottom: 2px double #1e293b; padding-bottom: 12px; margin-bottom: 14px;
@@ -494,8 +584,9 @@ export function examPaperPdfHtml(paper: ExamPdfPaperPayload): string {
     }
 
     var sheet = document.getElementById('paperSheet');
-    var html = '<div class="head">' +
-      '<div class="badge">JobMama অফিশিয়াল প্রশ্নপত্র ও সমাধান PDF</div>' +
+    var html = '<div class="wmTopRibbon"><span>JobMama Official Exam Archive</span><span>jobmama.pages.dev</span></div>' +
+      '<div class="head">' +
+      '<div class="badge">JobMama অফিশিয়াল প্রশ্নপত্র ও সমাধান PDF • jobmama.pages.dev</div>' +
       '<h1>' + esc(data.titleBn) + '</h1>' +
       '<div class="org">' + esc(data.orgBn) + '</div>' +
       '<div class="metaRow">' +
@@ -518,7 +609,7 @@ export function examPaperPdfHtml(paper: ExamPdfPaperPayload): string {
       }
       html += '</div><div class="ansBox"><strong>সঠিক উত্তর: (' + letters[item.correctIndex] + ') ' + esc(item.options[item.correctIndex]) + '</strong><br/>ব্যাখ্যা: ' + esc(item.explanation) + '</div></div>';
     }
-    html += '<div class="foot">JobMama · আপনার ক্যারিয়ারের বিশ্বস্ত সঙ্গী · https://jobmama.pages.dev</div>';
+    html += '<div class="foot" style="border-top:1.5px solid #bfdbfe;padding-top:10px;color:#1d4ed8">JobMama Official Archive  •  jobmama.pages.dev  •  আপনার ক্যারিয়ারের বিশ্বস্ত সঙ্গী</div>';
     sheet.innerHTML = html;
 
     var showAns = true;
