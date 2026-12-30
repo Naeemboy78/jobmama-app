@@ -35,6 +35,7 @@ class JobMamaSyncWorker(
         val token = prefs.getString("auth_token", "") ?: ""
         val district = (prefs.getString("user_district", "") ?: "").trim().lowercase()
         val eduKeywords = (prefs.getString("user_edu_keywords", "") ?: "").trim().lowercase()
+        val alertSector = (prefs.getString("alert_sector", "both") ?: "both").trim().lowercase()
 
         // 1. Check server-side personalized new-circular notifications if logged in
         if (token.isNotBlank()) {
@@ -121,6 +122,11 @@ class JobMamaSyncWorker(
 
                 // Mark EVERY scanned URL as seen so nothing can ever re-trigger!
                 seenUrls.add(url)
+
+                // Strictly honor user's Govt / Private / Both notification preference
+                val jobSector = classifyJobSector(j)
+                if (alertSector == "govt" && jobSector != "govt") continue
+                if (alertSector == "private" && jobSector != "private") continue
 
                 val title = j.optString("title", "")
                 val org = j.optString("organization", j.optString("org", ""))
@@ -224,6 +230,39 @@ class JobMamaSyncWorker(
             }
         } catch (_: Throwable) {}
         return out
+    }
+
+    private fun classifyJobSector(j: JSONObject): String {
+        val sector = j.optString("sector", "").lowercase()
+        val category = j.optString("category", "").lowercase()
+        val jobType = j.optString("job_type", "").lowercase()
+        val grade = j.optString("grade", "").lowercase()
+        val org = j.optString("organization", j.optString("org", "")).lowercase()
+        val title = j.optString("title", "").lowercase()
+
+        val meta = "$sector $category $jobType"
+        if (meta.contains("private") || meta.contains("ngo") || meta.contains("corporate") ||
+            meta.contains("বেসরকারি") || meta.contains("এনজিও")
+        ) {
+            return "private"
+        }
+        if (grade.isNotBlank() && grade != "null") return "govt"
+        if (meta.contains("govt") || meta.contains("government") || meta.contains("public") ||
+            meta.contains("bank") || meta.contains("ministry") || meta.contains("autonomous") ||
+            meta.contains("সরকারি") || meta.contains("ব্যাংক") || meta.contains("মন্ত্রণালয়") ||
+            meta.contains("অধিদপ্তর")
+        ) {
+            return "govt"
+        }
+        val text = "$org $title"
+        val govtKeywords = listOf(
+            "মন্ত্রণালয়", "অধিদপ্তর", "পরিষদ", "কমিশন", "কর্পোরেশন", "বোর্ড", "ব্যাংক",
+            "বিশ্ববিদ্যালয়", "পৌরসভা", "উপজেলা", "জেলা প্রশাসক", "রেলওয়ে", "পুলিশ",
+            "সেনাবাহিনী", "নৌবাহিনী", "বিমানবাহিনী", "প্রাথমিক", "বিসিএস", "এনটিআরসিএ",
+            "সরকারি", "govt", "government", "ministry", "directorate", "department",
+            "commission", "authority", "corporation", "board", "bank", "bpsc", "ntrca", "dpe"
+        )
+        return if (govtKeywords.any { text.contains(it) }) "govt" else "private"
     }
 
     private fun serializeSet(set: LinkedHashSet<String>, maxItems: Int): String {

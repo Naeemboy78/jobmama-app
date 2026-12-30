@@ -132,6 +132,8 @@ const LANG_KEY = 'jobmama-lang';
 const CACHE_JOBS_KEY = 'jobmama-cache-jobs-v3';
 const SEEN_NOTIF_KEY = 'jobmama-seen-notifs-v1';
 const ALERT_MODE_KEY = 'jobmama-alert-mode-v1';
+const ALERT_SECTOR_KEY = 'jobmama-alert-sector-v1';
+type AlertSectorPref = 'both' | 'govt' | 'private';
 const SEEN_MATCH_KEY = 'jobmama-seen-match-v2';
 const SEEN_EXAM_PDF_KEY = 'jobmama-seen-exam-pdf-v1';
 const LOCAL_INBOX_NOTIF_KEY = 'jobmama-local-inbox-v1';
@@ -376,6 +378,7 @@ function JobMamaShell() {
   const [circularDisplayMode, setCircularDisplayMode] = useState<'post' | 'circular'>('post');
   const [selectedCircularGroupKey, setSelectedCircularGroupKey] = useState<string | null>(null);
   const [alertMode, setAlertMode] = useState<AlertDeliveryMode>('both');
+  const [alertSector, setAlertSector] = useState<AlertSectorPref>('both');
   const [alertModeConfigured, setAlertModeConfigured] = useState(true);
   const [alertPromptOpen, setAlertPromptOpen] = useState(false);
 
@@ -398,15 +401,19 @@ function JobMamaShell() {
   useEffect(() => {
     void (async () => {
       try {
-        const [savedDark, savedLang, savedToken, cachedJobs, savedAlertMode] = await Promise.all([
+        const [savedDark, savedLang, savedToken, cachedJobs, savedAlertMode, savedAlertSector] = await Promise.all([
           AsyncStorage.getItem(THEME_KEY),
           AsyncStorage.getItem(LANG_KEY),
           SecureStore.getItemAsync(TOKEN_KEY),
           AsyncStorage.getItem(CACHE_JOBS_KEY),
           AsyncStorage.getItem(ALERT_MODE_KEY),
+          AsyncStorage.getItem(ALERT_SECTOR_KEY),
         ]);
         if (savedDark === '1') setDark(true);
         if (savedLang === 'en') setLang('en');
+        if (savedAlertSector === 'both' || savedAlertSector === 'govt' || savedAlertSector === 'private') {
+          setAlertSector(savedAlertSector);
+        }
         if (savedAlertMode === 'both' || savedAlertMode === 'post' || savedAlertMode === 'circular') {
           setAlertMode(savedAlertMode);
           setAlertModeConfigured(true);
@@ -529,11 +536,11 @@ function JobMamaShell() {
       .filter(Boolean)
       .join(',');
     try {
-      bgMod.syncUserContext(token || '', profile.district || '', eduKw, alertMode);
+      bgMod.syncUserContext(token || '', profile.district || '', eduKw, alertMode, alertSector);
     } catch {
       /* ignore */
     }
-  }, [alertMode, profile.district, profile.education, token]);
+  }, [alertMode, alertSector, profile.district, profile.education, token]);
 
   // Reliable Android 13–16 (`targetSdk 36`) Notification Channel, Permission & Daily Digest Setup
   const ensureAndroidNotifSetup = useCallback(async (interactive = false): Promise<boolean> => {
@@ -906,6 +913,34 @@ function JobMamaShell() {
     setAlertPromptOpen(false);
     await AsyncStorage.setItem(ALERT_MODE_KEY, mode).catch(() => {});
   }, []);
+
+  const persistAlertSector = useCallback(
+    async (sector: AlertSectorPref) => {
+      setAlertSector(sector);
+      await AsyncStorage.setItem(ALERT_SECTOR_KEY, sector).catch(() => {});
+      const allowGovt = sector === 'both' || sector === 'govt';
+      const allowPrivate = sector === 'both' || sector === 'private';
+      setNotifSettings((prev) => {
+        const next: NotifSettings = {
+          ...prev,
+          categories: {
+            ...prev.categories,
+            government: allowGovt,
+            bank: allowGovt,
+            private: allowPrivate,
+          },
+        };
+        if (token) {
+          void apiFetch('/me/notification-settings', token, {
+            method: 'PUT',
+            body: JSON.stringify(next),
+          }).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [token]
+  );
 
   // Show one-time startup Notification Mode prompt for existing logged-in users who haven't chosen yet
   useEffect(() => {
@@ -1329,6 +1364,9 @@ function JobMamaShell() {
         const activeMatches = evaluatedJobs.filter((x) => {
           if (x.match.status !== 'eligible' && x.match.status !== 'potential') return false;
           if (x.days !== null && x.days < 0) return false;
+          const isPrivateJob = x.cat === 'private';
+          if (alertSector === 'govt' && isPrivateJob) return false;
+          if (alertSector === 'private' && !isPrivateJob) return false;
           const catEnabled = notifSettings.categories?.[x.cat];
           if (catEnabled === false) return false;
           return true;
@@ -1411,6 +1449,7 @@ function JobMamaShell() {
     })();
   }, [
     alertMode,
+    alertSector,
     allCircularGroups,
     ensureAndroidNotifSetup,
     evaluatedJobs,
@@ -1966,6 +2005,57 @@ function JobMamaShell() {
                   </View>
                 )}
 
+                {/* Quick Govt / Private / Both Notification Sector Selector right inside Notification Center */}
+                <View
+                  style={[
+                    styles.surfaceCard,
+                    { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 12, padding: 12 },
+                  ]}
+                >
+                  <Text style={{ color: theme.text, fontSize: 12.8, fontWeight: '800', marginBottom: 8 }}>
+                    কোন চাকরির নতুন সার্কুলার নোটিফিকেশন পাবেন?
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 7 }}>
+                    {(
+                      [
+                        { id: 'govt' as const, label: 'শুধু সরকারি' },
+                        { id: 'private' as const, label: 'শুধু বেসরকারি' },
+                        { id: 'both' as const, label: 'উভয় চাকরি' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = alertSector === opt.id;
+                      return (
+                        <Pressable
+                          key={opt.id}
+                          onPress={() => void persistAlertSector(opt.id)}
+                          style={{
+                            flex: 1,
+                            paddingVertical: 9,
+                            paddingHorizontal: 6,
+                            borderRadius: 11,
+                            borderWidth: active ? 1.5 : 1,
+                            borderColor: active ? theme.primary : theme.border,
+                            backgroundColor: active ? theme.primary : theme.inputBg,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: active ? '#FFFFFF' : theme.textSub,
+                              fontSize: 12,
+                              fontWeight: '800',
+                            }}
+                            numberOfLines={1}
+                          >
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
                 {/* Notification Feed Cards (Clean Editorial Design) */}
                 {visibleNotifs.length === 0 ? (
                   <View
@@ -2183,6 +2273,54 @@ function JobMamaShell() {
                     </View>
 
                     <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 12 }}>
+                      <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '800', marginBottom: 8 }}>
+                        কোন ধরনের চাকরির নোটিফিকেশন পাবেন?
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+                        {(
+                          [
+                            { id: 'govt' as const, bn: 'শুধু সরকারি', sub: 'সরকারি ও ব্যাংক' },
+                            { id: 'private' as const, bn: 'শুধু বেসরকারি', sub: 'বেসরকারি ও এনজিও' },
+                            { id: 'both' as const, bn: 'উভয় চাকরি', sub: 'সব নতুন সার্কুলার' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = alertSector === opt.id;
+                          return (
+                            <Pressable
+                              key={opt.id}
+                              onPress={() => void persistAlertSector(opt.id)}
+                              style={{
+                                flex: 1,
+                                paddingVertical: 10,
+                                paddingHorizontal: 8,
+                                borderRadius: 13,
+                                borderWidth: active ? 1.5 : 1,
+                                borderColor: active ? theme.primary : theme.border,
+                                backgroundColor: active ? theme.primarySoft : theme.inputBg,
+                                alignItems: 'center',
+                              }}
+                            >
+                              <Text
+                                style={{
+                                  color: active ? theme.primary : theme.text,
+                                  fontWeight: '900',
+                                  fontSize: 12.2,
+                                }}
+                                numberOfLines={1}
+                              >
+                                {opt.bn}
+                              </Text>
+                              <Text
+                                style={{ color: theme.textMuted, fontSize: 10.5, marginTop: 2 }}
+                                numberOfLines={1}
+                              >
+                                {opt.sub}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+
                       <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '800', marginBottom: 8 }}>
                         কীভাবে চাকরির অ্যালার্ট পেতে চান?
                       </Text>
@@ -3813,13 +3951,48 @@ function JobMamaShell() {
                 {tr(lang, 'কীভাবে চাকরির নোটিফিকেশন পেতে চান?', 'Choose Your Job Notification Style')}
               </Text>
             </View>
-            <Text style={{ color: theme.textMuted, fontSize: 12.5, lineHeight: 18, marginBottom: 14 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 12.5, lineHeight: 18, marginBottom: 12 }}>
               {tr(
                 lang,
-                'আপনার প্রোফাইলের যোগ্যতার সাথে নতুন চাকরি মিললেই JobMama আপনাকে নোটিফিকেশন পাঠাবে। আপনার পছন্দের ধরনটি বেছে নিন:',
-                'Whenever a new circular matches your profile qualifications, JobMama notifies you in your preferred format:'
+                'শুধুমাত্র সোর্স থেকে নতুন সার্কুলার এলেই JobMama নোটিফিকেশন পাঠাবে। আপনি কোন চাকরির অ্যালার্ট পেতে চান তা বেছে নিন:',
+                'JobMama notifies you strictly when a new circular is published. Choose which job sector alerts you want:'
               )}
             </Text>
+
+            <View style={{ flexDirection: 'row', gap: 7, marginBottom: 14 }}>
+              {(
+                [
+                  { id: 'govt' as const, label: 'শুধু সরকারি' },
+                  { id: 'private' as const, label: 'শুধু বেসরকারি' },
+                  { id: 'both' as const, label: 'উভয় চাকরি' },
+                ] as const
+              ).map((opt) => {
+                const active = alertSector === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => void persistAlertSector(opt.id)}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 10,
+                      paddingHorizontal: 6,
+                      borderRadius: 12,
+                      borderWidth: active ? 1.5 : 1,
+                      borderColor: active ? theme.primary : theme.border,
+                      backgroundColor: active ? theme.primary : theme.inputBg,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text
+                      style={{ color: active ? '#FFFFFF' : theme.text, fontSize: 12, fontWeight: '800' }}
+                      numberOfLines={1}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
             {(
               [
                 {

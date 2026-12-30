@@ -23,17 +23,23 @@ class JobMamaBgModule(private val reactCtx: ReactApplicationContext) :
         token: String?,
         district: String?,
         eduKeywords: String?,
-        alertMode: String?
+        alertMode: String?,
+        alertSector: String?
     ) {
         val prefs = reactCtx.getSharedPreferences(
             JobMamaNotificationHelper.PREFS_NAME,
             Context.MODE_PRIVATE
         )
+        val cleanSector = when (alertSector?.lowercase()) {
+            "govt", "private", "both" -> alertSector.lowercase()
+            else -> "both"
+        }
         prefs.edit()
             .putString("auth_token", token ?: "")
             .putString("user_district", district ?: "")
             .putString("user_edu_keywords", eduKeywords ?: "")
             .putString("alert_mode", alertMode ?: "both")
+            .putString("alert_sector", cleanSector)
             .apply()
 
         JobMamaNotificationHelper.scheduleAllBackgroundTasks(reactCtx.applicationContext)
