@@ -161,7 +161,29 @@ object JobMamaAdsManager {
                         }
 
                         override fun onAdFailedToLoad(err: LoadAdError) {
-                            finish(false, 0, "এই মুহূর্তে নতুন ভিডিও অ্যাড পাওয়া যায়নি।")
+                            // Fallback: if Rewarded video has NO_FILL, try showing preloaded Interstitial to grant credits
+                            val fallbackInter = interstitialAd
+                            if (fallbackInter != null && !done.get()) {
+                                interstitialAd = null
+                                fallbackInter.fullScreenContentCallback = object : FullScreenContentCallback() {
+                                    override fun onAdDismissedFullScreenContent() {
+                                        preloadInterstitial(appCtx)
+                                        finish(true, 20, null)
+                                    }
+
+                                    override fun onAdFailedToShowFullScreenContent(adErr: AdError) {
+                                        preloadInterstitial(appCtx)
+                                        finish(false, 0, "নতুন AdMob অ্যাকাউন্ট রিভিউ চলাকালীন ভিডিও অ্যাড একটু পর চালু হবে।")
+                                    }
+                                }
+                                try {
+                                    fallbackInter.show(activity)
+                                    return
+                                } catch (_: Throwable) {
+                                    preloadInterstitial(appCtx)
+                                }
+                            }
+                            finish(false, 0, "এই মুহূর্তে ভিডিও অ্যাড প্রস্তুত নয় (AdMob রিভিউ সম্পন্ন হলেই অটো চালু হবে)।")
                         }
                     }
                 )

@@ -12,9 +12,9 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Coins, Gift, PlayCircle, Plus, Sparkles, X } from 'lucide-react-native';
+import { Coins, Gift, Heart, PlayCircle, Plus, Sparkles, X } from 'lucide-react-native';
 import { bnNum } from './api';
-import { ShimmerSweep } from './motion';
+import { FloatingOrb, GradientBox, PulseRing, ShimmerSweep } from './motion';
 import { tr, type AppTheme, type Lang } from './theme';
 
 const CREDIT_STORE_KEY = 'jobmama-credits-v2';
@@ -210,6 +210,19 @@ export function CreditsProvider({
   const [adBusy, setAdBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [adUnavailable, setAdUnavailable] = useState(false);
+
+  const modalAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (modalOpen) {
+      modalAnim.setValue(0);
+      Animated.spring(modalAnim, {
+        toValue: 1,
+        speed: 18,
+        bounciness: 7,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [modalOpen, modalAnim]);
 
   const persist = useCallback((next: PersistedCredits) => {
     stateRef.current = next;
@@ -434,103 +447,146 @@ export function CreditsProvider({
         }}
       >
         <View style={st.overlay}>
-          <View style={[st.sheet, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <View style={st.topRow}>
-              <View style={[st.coinBadge, { backgroundColor: '#FEF3C7' }]}>
-                <Coins size={18} color="#D97706" />
-                <Text style={{ color: '#92400E', fontWeight: '900', fontSize: 14 }}>
-                  {bnNum(state.balance, lang)} {tr(lang, 'ক্রেডিট', 'Credits')}
+          <Animated.View
+            style={[
+              st.sheet,
+              {
+                backgroundColor: theme.card,
+                borderColor: theme.border,
+                opacity: modalAnim.interpolate({ inputRange: [0, 1], outputRange: [0.2, 1] }),
+                transform: [
+                  { scale: modalAnim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }) },
+                  { translateY: modalAnim.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) },
+                ],
+              },
+            ]}
+          >
+            {/* Cinematic Deep-Navy Emotional Hero */}
+            <GradientBox colors={['#09142B', '#0F2747', '#155EEF']} style={st.hero}>
+              <FloatingOrb size={120} color="#38BDF8" top={-42} right={-28} opacity={0.28} />
+              <FloatingOrb size={90} color="#F59E0B" bottom={-36} left={-20} opacity={0.18} />
+
+              <View style={st.topRow}>
+                <View style={st.coinBadge}>
+                  <Coins size={15} color="#FBBF24" />
+                  <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 13 }}>
+                    {bnNum(state.balance, lang)} {tr(lang, 'ক্রেডিট', 'Credits')}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => {
+                    if (!adBusy) {
+                      setModalOpen(false);
+                      setPendingAction(null);
+                    }
+                  }}
+                  style={st.closeBtn}
+                >
+                  <X size={16} color="#FFFFFF" />
+                </Pressable>
+              </View>
+
+              <View style={st.heartEmblemRow}>
+                <View style={st.heartEmblemWrap}>
+                  <PulseRing size={44} color="rgba(251,191,36,0.55)" />
+                  <View style={st.heartEmblem}>
+                    <Heart size={20} color="#FBBF24" fill="#FBBF24" />
+                  </View>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={st.heroKicker}>
+                    {tr(lang, '১০০% ফ্রি · শিক্ষার্থীদের পাশে JobMama', '100% Free · Built for Students')}
+                  </Text>
+                  <Text style={st.heroTitle}>
+                    {pendingAction
+                      ? tr(
+                          lang,
+                          `${pendingAction.reason}-এ ${bnNum(pendingAction.amount, 'bn')} ক্রেডিট লাগবে`,
+                          `${pendingAction.amount} credits needed for ${pendingAction.reason}`
+                        )
+                      : tr(lang, 'আমরা কখনো টাকা চাই না', 'We Never Charge You Money')}
+                  </Text>
+                </View>
+              </View>
+            </GradientBox>
+
+            <View style={st.body}>
+              <Text style={[st.sub, { color: theme.textSub }]}>
+                {tr(
+                  lang,
+                  `দেশের প্রতিটি শিক্ষার্থী যেন এক টাকাও খরচ না করে ফ্রি ক্লাস, এমসিকিউ ও AI মক ভাইবা দিতে পারেন—সেজন্যই JobMama। শুধুমাত্র আমাদের সার্ভার ও মেইনটেন্যান্স খরচ চালাতে ১৫–৩০ সেকেন্ডের একটি ছোট্ট ভিডিও অ্যাড দেখে আমাদের পাশে দাঁড়ান, আর সাথে সাথেই +${bnNum(config.rewardAdAmount, 'bn')} ফ্রি ক্রেডিট নিন।`,
+                  `JobMama is 100% free so every student can prepare without paying a single taka. Watching one short video ad simply covers our server & maintenance costs and instantly rewards you +${config.rewardAdAmount} free credits.`
+                )}
+              </Text>
+
+              {/* Compact 3-Chip Credit Rate Strip */}
+              <View style={st.rateGrid}>
+                <View style={[st.rateChip, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Text style={[st.rateNum, { color: theme.primary }]}>{bnNum(config.academyClass, lang)}</Text>
+                  <Text style={[st.rateLbl, { color: theme.textMuted }]}>{tr(lang, 'ক্লাস', 'Class')}</Text>
+                </View>
+                <View style={[st.rateChip, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Text style={[st.rateNum, { color: theme.primary }]}>{bnNum(config.mcqExam, lang)}</Text>
+                  <Text style={[st.rateLbl, { color: theme.textMuted }]}>{tr(lang, 'এমসিকিউ', 'MCQ')}</Text>
+                </View>
+                <View style={[st.rateChip, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
+                  <Text style={[st.rateNum, { color: theme.primary }]}>{bnNum(config.mockViva, lang)}</Text>
+                  <Text style={[st.rateLbl, { color: theme.textMuted }]}>{tr(lang, 'AI ভাইভা', 'AI Viva')}</Text>
+                </View>
+              </View>
+
+              {Boolean(statusMsg) && (
+                <Text style={[st.statusText, { color: adUnavailable ? '#D97706' : '#059669' }]}>
+                  {statusMsg}
+                </Text>
+              )}
+
+              <Pressable
+                onPress={() => void handleWatchRewardedAd()}
+                disabled={adBusy}
+                style={[st.watchBtn, { backgroundColor: '#155EEF', opacity: adBusy ? 0.7 : 1 }]}
+              >
+                {!adBusy && <ShimmerSweep width={340} period={2400} />}
+                {adBusy ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <PlayCircle size={19} color="#FFFFFF" />
+                )}
+                <Text style={st.watchBtnText}>
+                  {adBusy
+                    ? tr(lang, 'ভিডিও অ্যাড লোড হচ্ছে…', 'Loading video ad…')
+                    : tr(
+                        lang,
+                        `ছোট্ট ভিডিও দেখে +${bnNum(config.rewardAdAmount, 'bn')} ফ্রি ক্রেডিট নিন`,
+                        `Watch Short Video for +${config.rewardAdAmount} Free Credits`
+                      )}
+                </Text>
+              </Pressable>
+
+              {adUnavailable && canUseDailyBackup && (
+                <Pressable
+                  onPress={() => applyCreditsAndContinue(BACKUP_FREE_CREDITS, false, true)}
+                  style={[st.backupBtn, { backgroundColor: theme.successBg, borderColor: theme.success }]}
+                >
+                  <Gift size={16} color={theme.success} />
+                  <Text style={{ color: theme.success, fontSize: 12.2, fontWeight: '800' }}>
+                    {tr(lang, `এখন অ্যাড না থাকলে ফ্রি +${bnNum(BACKUP_FREE_CREDITS, 'bn')} ব্যাকআপ ক্রেডিট নিন`, `Ad unavailable? Claim +${BACKUP_FREE_CREDITS} free backup credits`)}
+                  </Text>
+                </Pressable>
+              )}
+
+              <View style={st.footerNote}>
+                <Sparkles size={13} color={theme.primary} />
+                <Text style={{ color: theme.textMuted, fontSize: 11.2, fontWeight: '700', flex: 1 }}>
+                  {tr(
+                    lang,
+                    'আপনার এই ছোট্ট সাপোর্টে হাজারো শিক্ষার্থীর ফ্রি পড়াশোনা চালু থাকে। সার্কুলার, নোটিফিকেশন ও পত্রিকা সবসময় সম্পূর্ণ ফ্রি।',
+                    'Your small support keeps free learning alive for thousands of students. Circulars & alerts are always free.'
+                  )}
                 </Text>
               </View>
-              <Pressable
-                onPress={() => {
-                  if (!adBusy) {
-                    setModalOpen(false);
-                    setPendingAction(null);
-                  }
-                }}
-                style={[st.closeBtn, { backgroundColor: theme.chipBg }]}
-              >
-                <X size={16} color={theme.text} />
-              </Pressable>
             </View>
-
-            <Text style={[st.title, { color: theme.text }]}>
-              {pendingAction
-                ? tr(
-                    lang,
-                    `${pendingAction.reason} চালু করতে ${bnNum(pendingAction.amount, 'bn')} ক্রেডিট প্রয়োজন`,
-                    `${pendingAction.amount} credits needed for ${pendingAction.reason}`
-                  )
-                : tr(lang, 'JobMama ফ্রি ক্রেডিট ওয়ালেট', 'JobMama Free Credit Wallet')}
-            </Text>
-
-            <Text style={[st.sub, { color: theme.textSub }]}>
-              {tr(
-                lang,
-                `কোনো টাকা লাগবে না! মাত্র ১টি ছোট ভিডিও অ্যাড দেখলেই সাথে সাথে +${bnNum(config.rewardAdAmount, 'bn')} ফ্রি ক্রেডিট পাবেন এবং সাথে সাথেই ক্লাস বা পরীক্ষা শুরু হয়ে যাবে।`,
-                `100% free! Watch one short video ad to instantly get +${config.rewardAdAmount} credits and continue seamlessly.`
-              )}
-            </Text>
-
-            <View style={[st.rateCard, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-              <Text style={{ color: theme.textSub, fontSize: 12, fontWeight: '700' }}>
-                • একাডেমি ভিডিও ক্লাস: {bnNum(config.academyClass, 'bn')} ক্রেডিট (একবার আনলক করলে সারাদিন ফ্রি)
-              </Text>
-              <Text style={{ color: theme.textSub, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
-                • Live OMR এমসিকিউ এক্সাম: {bnNum(config.mcqExam, 'bn')} ক্রেডিট
-              </Text>
-              <Text style={{ color: theme.textSub, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
-                • AI ভয়েস মক ভাইভা: {bnNum(config.mockViva, 'bn')} ক্রেডিট
-              </Text>
-            </View>
-
-            {Boolean(statusMsg) && (
-              <Text style={[st.statusText, { color: adUnavailable ? '#D97706' : '#059669' }]}>
-                {statusMsg}
-              </Text>
-            )}
-
-            <Pressable
-              onPress={() => void handleWatchRewardedAd()}
-              disabled={adBusy}
-              style={[st.watchBtn, { backgroundColor: '#155EEF', opacity: adBusy ? 0.7 : 1 }]}
-            >
-              {adBusy ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <PlayCircle size={19} color="#FFFFFF" />
-              )}
-              <Text style={st.watchBtnText}>
-                {adBusy
-                  ? tr(lang, 'ভিডিও অ্যাড লোড হচ্ছে…', 'Loading video ad…')
-                  : tr(
-                      lang,
-                      `ভিডিও অ্যাড দেখে +${bnNum(config.rewardAdAmount, 'bn')} ক্রেডিট নিন`,
-                      `Watch Video Ad for +${config.rewardAdAmount} Credits`
-                    )}
-              </Text>
-            </Pressable>
-
-            {adUnavailable && canUseDailyBackup && (
-              <Pressable
-                onPress={() => applyCreditsAndContinue(BACKUP_FREE_CREDITS, false, true)}
-                style={[st.backupBtn, { backgroundColor: theme.successBg, borderColor: theme.success }]}
-              >
-                <Gift size={16} color={theme.success} />
-                <Text style={{ color: theme.success, fontSize: 12.5, fontWeight: '800' }}>
-                  {tr(lang, `অ্যাড লোড হয়নি? দৈনিক ফ্রি +${bnNum(BACKUP_FREE_CREDITS, 'bn')} ক্রেডিট নিন`, `Ad unavailable? Claim +${BACKUP_FREE_CREDITS} daily backup credits`)}
-                </Text>
-              </Pressable>
-            )}
-
-            <View style={st.footerNote}>
-              <Sparkles size={13} color={theme.textMuted} />
-              <Text style={{ color: theme.textMuted, fontSize: 11.2, fontWeight: '600' }}>
-                {tr(lang, 'চাকরির সার্কুলার, নোটিফিকেশন, PDF ও পত্রিকা সবসময় সম্পূর্ণ ফ্রি', 'Job circulars, alerts, PDFs & newspapers are always 100% free')}
-              </Text>
-            </View>
-          </View>
+          </Animated.View>
         </View>
       </Modal>
     </CreditsContext.Provider>
@@ -540,7 +596,7 @@ export function CreditsProvider({
 const st = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.62)',
+    backgroundColor: 'rgba(9, 14, 34, 0.7)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 18,
@@ -548,66 +604,122 @@ const st = StyleSheet.create({
   sheet: {
     width: '100%',
     maxWidth: 400,
-    borderRadius: 22,
+    borderRadius: 24,
     borderWidth: 1,
-    padding: 18,
+    overflow: 'hidden',
+  },
+  hero: {
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 18,
   },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 12,
+    marginBottom: 14,
   },
   coinBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
     borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(251,191,36,0.45)',
   },
   closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.16)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  title: {
-    fontSize: 16.5,
+  heartEmblemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
+  },
+  heartEmblemWrap: {
+    width: 46,
+    height: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heartEmblem: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(251,191,36,0.2)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(251,191,36,0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroKicker: {
+    color: '#93C5FD',
+    fontSize: 11,
+    fontWeight: '800',
+    marginBottom: 2,
+  },
+  heroTitle: {
+    color: '#FFFFFF',
+    fontSize: 17.5,
     fontWeight: '900',
     lineHeight: 23,
   },
+  body: {
+    padding: 18,
+  },
   sub: {
     fontSize: 12.8,
-    lineHeight: 19,
-    marginTop: 6,
+    lineHeight: 19.5,
   },
-  rateCard: {
+  rateGrid: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 14,
+  },
+  rateChip: {
+    flex: 1,
     borderRadius: 13,
     borderWidth: 1,
-    padding: 11,
-    marginTop: 12,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  rateNum: {
+    fontSize: 16,
+    fontWeight: '900',
+  },
+  rateLbl: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 1,
   },
   statusText: {
-    fontSize: 12.2,
+    fontSize: 12,
     fontWeight: '800',
-    marginTop: 10,
+    marginTop: 11,
     textAlign: 'center',
+    lineHeight: 17,
   },
   watchBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    borderRadius: 14,
-    paddingVertical: 13,
+    borderRadius: 15,
+    paddingVertical: 14,
     paddingHorizontal: 14,
     marginTop: 14,
+    overflow: 'hidden',
   },
   watchBtnText: {
     color: '#FFFFFF',
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '900',
   },
   backupBtn: {
@@ -623,9 +735,8 @@ const st = StyleSheet.create({
   },
   footerNote: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    marginTop: 12,
+    alignItems: 'flex-start',
+    gap: 6,
+    marginTop: 13,
   },
 });
