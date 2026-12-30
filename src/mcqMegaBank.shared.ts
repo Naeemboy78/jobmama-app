@@ -3043,11 +3043,13 @@ export function buildTopicMeritList(opts: {
     });
   }
 
-  // Fill topic benchmark top scorers deterministically per topic
+  // Fill topic benchmark top scorers deterministically per topic (bounded loop + coprime step: guaranteed termination!)
+  const coprimeSteps = [1, 5, 7, 11];
+  const step = coprimeSteps[seed % coprimeSteps.length];
   let idx = seed % BENCHMARK_ASPIRANTS.length;
-  while (entries.length < 7) {
+  for (let attempt = 0; attempt < BENCHMARK_ASPIRANTS.length && entries.length < 7; attempt++) {
     const [nm, dist] = BENCHMARK_ASPIRANTS[idx % BENCHMARK_ASPIRANTS.length];
-    idx += 1 + (seed % 3);
+    idx += step;
     if (usedNames.has(nm.toLowerCase())) continue;
     usedNames.add(nm.toLowerCase());
     const tierDrop = entries.length * 0.032;
