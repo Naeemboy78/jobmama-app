@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -423,11 +423,17 @@ export function QuizScreen({
         ? activeMegaSubjectObj.titleBn
         : 'পূর্ণ মডেল সিলেবাস';
 
-  const megaTotalCount = getMegaBankTotalCount({
-    subjectId: megaSubject,
-    topicIds: megaSelectedTopics.length > 0 ? megaSelectedTopics : undefined,
-    onlyPastYear: megaOnlyPyq,
-  });
+  // Memoized: recomputing the bank count on every render (and animating it) froze low-end phones on topic taps
+  const megaTotalCount = useMemo(
+    () =>
+      getMegaBankTotalCount({
+        subjectId: megaSubject,
+        topicIds: megaSelectedTopics.length > 0 ? megaSelectedTopics : undefined,
+        onlyPastYear: megaOnlyPyq,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [megaSubject, megaSelectedTopics, megaOnlyPyq, cloudAddedCount]
+  );
 
   // Restore persisted topic best scores & cached live cloud MCQs
   useEffect(() => {
@@ -1123,11 +1129,7 @@ export function QuizScreen({
                   </Text>
                 </View>
                 <View style={{ backgroundColor: 'rgba(56,189,248,0.2)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
-                  <CountUp
-                    value={megaTotalCount}
-                    format={(n) => `${bnNum(n, 'bn')}+ MCQ`}
-                    style={{ color: '#BAE6FD', fontSize: 11.5, fontWeight: '900' }}
-                  />
+                  <Text style={{ color: '#BAE6FD', fontSize: 11.5, fontWeight: '900' }}>{bnNum(megaTotalCount, 'bn')}+ MCQ</Text>
                 </View>
               </View>
               <Text style={{ color: '#FFFFFF', fontSize: 19, fontWeight: '900', lineHeight: 26 }}>

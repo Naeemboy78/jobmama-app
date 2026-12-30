@@ -403,10 +403,15 @@ export function AcademyScreen({
       setNotesOpen(false);
       setLoadingLesson(true);
       try {
-        const res = await apiFetch<{ items?: Material[] }>(
-          `/academy/library?mode=lesson&exam_id=${encodeURIComponent(examId)}&nodes=${encodeURIComponent(topic.node_id)}&member=1`,
-          token
-        );
+        const res = await Promise.race([
+          apiFetch<{ items?: Material[] }>(
+            `/academy/library?mode=lesson&exam_id=${encodeURIComponent(examId)}&nodes=${encodeURIComponent(topic.node_id)}&member=1`,
+            token
+          ),
+          new Promise<{ items?: Material[] }>((_, reject) =>
+            setTimeout(() => reject(new Error('timeout')), 15000)
+          ),
+        ]);
         const vids = (res.items || []).filter((m) => m.kind === 'video');
         setVideos(vids);
         if (vids[0]) {
@@ -473,6 +478,75 @@ export function AcademyScreen({
   );
 
   const activeExamObj = exams.find((e) => e.exam_id === examId);
+
+  // Memoized syllabus list: modal/video state changes must NOT re-render hundreds of topic rows (was freezing the UI)
+  const syllabusList = useMemo(
+    () =>
+      structuredSubjects.map(({ subject, chapters }) => {
+        const isEngSubj = englishNodeIds.has(subject.node_id);
+        return (
+        <View
+          key={subject.node_id}
+          style={[s.subjectCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+        >
+          <Text style={[s.subjectHeading, { color: theme.primary }]}>
+            📚 {labelForNode(subject)}
+          </Text>
+      
+          {chapters.map((ch) => (
+            <View key={ch.id} style={[s.chapterBlock, { borderTopColor: theme.border }]}>
+              <Text style={[s.chapterHeading, { color: theme.text }]}>
+                {lang === 'en' || isEngSubj ? polishEnglishHeading(ch.title_en, ch.title_bn) : ch.title_bn}
+              </Text>
+      
+              {ch.topics.map((tp) => {
+                const vidCount = videoCountByNode.get(tp.node_id) || 0;
+                const isDone = doneNodes.includes(tp.node_id);
+                return (
+                  <Pressable
+                    key={tp.node_id}
+                    onPress={() => void openTopic(tp)}
+                    style={({ pressed }) => [
+                      s.topicRow,
+                      {
+                        backgroundColor: isDone ? theme.successBg : theme.cardAlt,
+                        borderColor: isDone ? theme.success : theme.border,
+                        opacity: pressed ? 0.86 : 1,
+                      },
+                    ]}
+                  >
+                    {isDone ? (
+                      <CheckCircle2 size={18} color={theme.success} />
+                    ) : (
+                      <PlayCircle size={18} color={vidCount > 0 ? theme.success : theme.textMuted} />
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '700' }}>
+                        {labelForNode(tp)}
+                      </Text>
+                    </View>
+                    {vidCount > 0 ? (
+                      <View style={[s.vidBadge, { backgroundColor: theme.successBg }]}>
+                        <Text style={{ color: theme.success, fontSize: 11.5, fontWeight: '800' }}>
+                          ▶ {bnNum(vidCount, lang)} {tr(lang, 'ক্লাস', 'Class')}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Text style={{ color: theme.textMuted, fontSize: 11.5 }}>
+                        {tr(lang, 'সিলেবাস', 'Topic')}
+                      </Text>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+        );
+      })
+    ,
+    [structuredSubjects, englishNodeIds, videoCountByNode, doneNodes, theme, lang, labelForNode, openTopic]
+  );
 
   return (
     <ScrollView
@@ -672,68 +746,7 @@ export function AcademyScreen({
           </Text>
         </View>
       ) : (
-        structuredSubjects.map(({ subject, chapters }) => {
-          const isEngSubj = englishNodeIds.has(subject.node_id);
-          return (
-          <View
-            key={subject.node_id}
-            style={[s.subjectCard, { backgroundColor: theme.card, borderColor: theme.border }]}
-          >
-            <Text style={[s.subjectHeading, { color: theme.primary }]}>
-              📚 {labelForNode(subject)}
-            </Text>
-
-            {chapters.map((ch) => (
-              <View key={ch.id} style={[s.chapterBlock, { borderTopColor: theme.border }]}>
-                <Text style={[s.chapterHeading, { color: theme.text }]}>
-                  {lang === 'en' || isEngSubj ? polishEnglishHeading(ch.title_en, ch.title_bn) : ch.title_bn}
-                </Text>
-
-                {ch.topics.map((tp) => {
-                  const vidCount = videoCountByNode.get(tp.node_id) || 0;
-                  const isDone = doneNodes.includes(tp.node_id);
-                  return (
-                    <Pressable
-                      key={tp.node_id}
-                      onPress={() => void openTopic(tp)}
-                      style={({ pressed }) => [
-                        s.topicRow,
-                        {
-                          backgroundColor: isDone ? theme.successBg : theme.cardAlt,
-                          borderColor: isDone ? theme.success : theme.border,
-                          opacity: pressed ? 0.86 : 1,
-                        },
-                      ]}
-                    >
-                      {isDone ? (
-                        <CheckCircle2 size={18} color={theme.success} />
-                      ) : (
-                        <PlayCircle size={18} color={vidCount > 0 ? theme.success : theme.textMuted} />
-                      )}
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ color: theme.text, fontSize: 13.5, fontWeight: '700' }}>
-                          {labelForNode(tp)}
-                        </Text>
-                      </View>
-                      {vidCount > 0 ? (
-                        <View style={[s.vidBadge, { backgroundColor: theme.successBg }]}>
-                          <Text style={{ color: theme.success, fontSize: 11.5, fontWeight: '800' }}>
-                            ▶ {bnNum(vidCount, lang)} {tr(lang, 'ক্লাস', 'Class')}
-                          </Text>
-                        </View>
-                      ) : (
-                        <Text style={{ color: theme.textMuted, fontSize: 11.5 }}>
-                          {tr(lang, 'সিলেবাস', 'Topic')}
-                        </Text>
-                      )}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ))}
-          </View>
-          );
-        })
+        syllabusList
       )}
 
       {/* Video Classroom Modal */}
