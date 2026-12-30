@@ -118,26 +118,49 @@ object JobMamaAdsManager {
 }
 
 /**
+ * Custom FrameLayout that forces Android measure+layout passes whenever AdMob's AdView
+ * finishes loading its WebView creative inside React Native's Yoga hierarchy.
+ */
+class AdMobBannerContainer(context: Context) : FrameLayout(context) {
+    private val measureAndLayout = Runnable {
+        measure(
+            MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
+        )
+        layout(left, top, right, bottom)
+    }
+
+    override fun requestLayout() {
+        super.requestLayout()
+        post(measureAndLayout)
+    }
+}
+
+/**
  * Native React Native ViewManager rendering a centered 320x50 Google AdMob Banner (`JobMama_Banner`).
  * Never crashes offline and handles ad load failures silently.
  */
-class JobMamaBannerViewManager : SimpleViewManager<FrameLayout>() {
+class JobMamaBannerViewManager : SimpleViewManager<AdMobBannerContainer>() {
     override fun getName(): String = "JobMamaAdBanner"
 
-    override fun createViewInstance(reactContext: ThemedReactContext): FrameLayout {
+    override fun createViewInstance(reactContext: ThemedReactContext): AdMobBannerContainer {
         JobMamaAdsManager.initialize(reactContext.applicationContext)
-        val container = FrameLayout(reactContext)
+        val container = AdMobBannerContainer(reactContext)
         val adView = AdView(reactContext).apply {
             adUnitId = JobMamaAdsManager.BANNER_UNIT_ID
             setAdSize(AdSize.BANNER)
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 Gravity.CENTER
             )
             adListener = object : AdListener() {
+                override fun onAdLoaded() {
+                    container.requestLayout()
+                }
+
                 override fun onAdFailedToLoad(err: LoadAdError) {
-                    // Silent fail so UI stays clean even if offline or under AdMob review
+                    // Silent fail while account/app is under AdMob review or offline
                 }
             }
         }
@@ -150,7 +173,7 @@ class JobMamaBannerViewManager : SimpleViewManager<FrameLayout>() {
         return container
     }
 
-    override fun onDropViewInstance(view: FrameLayout) {
+    override fun onDropViewInstance(view: AdMobBannerContainer) {
         try {
             for (i in 0 until view.childCount) {
                 val child = view.getChildAt(i)
