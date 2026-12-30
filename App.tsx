@@ -1813,13 +1813,7 @@ function JobMamaShell() {
           )}
 
           <View style={styles.headerRight}>
-            <HeaderCreditPill lang={lang} />
-            <Pressable
-              onPress={() => setSubRoute('পত্রিকা')}
-              style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
-            >
-              <Newspaper size={17} color={theme.primary} />
-            </Pressable>
+            <HeaderCreditPill lang={lang} dark={dark} />
             <Pressable onPress={toggleTheme} style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}>
               {dark ? <Sun size={17} color={theme.warning} /> : <Moon size={17} color={theme.textSub} />}
             </Pressable>

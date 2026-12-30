@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Modal,
   NativeModules,
   Platform,
@@ -10,8 +12,9 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Coins, Gift, PlayCircle, Sparkles, X } from 'lucide-react-native';
+import { Coins, Gift, PlayCircle, Plus, Sparkles, X } from 'lucide-react-native';
 import { bnNum } from './api';
+import { ShimmerSweep } from './motion';
 import { tr, type AppTheme, type Lang } from './theme';
 
 const CREDIT_STORE_KEY = 'jobmama-credits-v2';
@@ -89,29 +92,91 @@ export function useCredits(): CreditsContextValue {
   return useContext(CreditsContext);
 }
 
-export function HeaderCreditPill({ lang }: { lang: Lang }) {
+export function HeaderCreditPill({ lang, dark = false }: { lang: Lang; dark?: boolean }) {
   const { credits, config, openWallet } = useCredits();
   const isLow = credits <= config.lowBalanceHint;
+
+  const popScale = useRef(new Animated.Value(1)).current;
+  const glowPulse = useRef(new Animated.Value(0)).current;
+  const prevCredits = useRef(credits);
+
+  // Tactile spring pop whenever credit balance increases or decreases
+  useEffect(() => {
+    if (prevCredits.current !== credits) {
+      prevCredits.current = credits;
+      Animated.sequence([
+        Animated.spring(popScale, { toValue: 1.14, speed: 36, bounciness: 10, useNativeDriver: true }),
+        Animated.spring(popScale, { toValue: 1, speed: 20, bounciness: 8, useNativeDriver: true }),
+      ]).start();
+    }
+  }, [credits, popScale]);
+
+  // Subtle breathing pulse when credits run low so user naturally taps to earn +20 free credits
+  useEffect(() => {
+    if (!isLow) {
+      glowPulse.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(glowPulse, { toValue: 1, duration: 950, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+        Animated.timing(glowPulse, { toValue: 0, duration: 950, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [isLow, glowPulse]);
+
+  const bg = isLow
+    ? '#155EEF'
+    : dark
+      ? '#1E293B'
+      : '#0F2747';
+  const borderCol = isLow ? '#60A5FA' : dark ? '#334155' : '#1E3A8A';
+
   return (
-    <Pressable
-      onPress={openWallet}
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-        paddingHorizontal: isLow ? 8 : 9,
-        height: 33,
-        borderRadius: 17,
-        backgroundColor: isLow ? '#DBEAFE' : '#FEF3C7',
-        borderWidth: 1,
-        borderColor: isLow ? '#2563EB' : '#F59E0B',
-      }}
-      hitSlop={4}
-    >
-      <Coins size={14} color={isLow ? '#1D4ED8' : '#D97706'} />
-      <Text style={{ color: isLow ? '#1E40AF' : '#92400E', fontSize: 11.5, fontWeight: '900' }}>
-        {isLow ? `${bnNum(credits, lang)} (+${bnNum(config.rewardAdAmount, lang)})` : bnNum(credits, lang)}
-      </Text>
+    <Pressable onPress={openWallet} hitSlop={5}>
+      <Animated.View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          paddingHorizontal: 9,
+          height: 31,
+          borderRadius: 16,
+          backgroundColor: bg,
+          borderWidth: 1,
+          borderColor: borderCol,
+          overflow: 'hidden',
+          transform: [
+            { scale: popScale },
+            {
+              scale: glowPulse.interpolate({
+                inputRange: [0, 1],
+                outputRange: [1, 1.045],
+              }),
+            },
+          ],
+        }}
+      >
+        <ShimmerSweep width={110} period={2800} />
+        <Coins size={13} color="#FBBF24" />
+        <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900' }}>
+          {bnNum(credits, lang)}
+        </Text>
+        <View
+          style={{
+            width: 15,
+            height: 15,
+            borderRadius: 8,
+            backgroundColor: isLow ? '#FFFFFF' : 'rgba(255,255,255,0.18)',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Plus size={10} color={isLow ? '#155EEF' : '#FBBF24'} strokeWidth={3} />
+        </View>
+      </Animated.View>
     </Pressable>
   );
 }
