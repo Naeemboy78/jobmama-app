@@ -23,14 +23,11 @@ class JobMamaBootReceiver : BroadcastReceiver() {
 }
 
 /**
- * Fires at Morning (09:00), Afternoon (14:30), and Evening (20:30) every day
- * even when the app has never been opened since installation or reboot.
+ * Legacy alarm receiver kept as a safe no-op that cancels its own old alarm slots.
+ * Notifications are now triggered strictly when JobMamaSyncWorker detects a brand-new circular.
  */
 class JobMamaDailyAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        val slotCode = intent?.getIntExtra("slotCode", 9101) ?: 9101
-        val appCtx = context.applicationContext
-        JobMamaNotificationHelper.deliverScheduledDailyDigest(appCtx, slotCode)
-        JobMamaNotificationHelper.triggerImmediateBackgroundSync(appCtx)
+        JobMamaNotificationHelper.cancelLegacyDailyAlarms(context.applicationContext)
     }
 }

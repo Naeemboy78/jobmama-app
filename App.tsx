@@ -802,24 +802,25 @@ function JobMamaShell() {
             : [];
       setNotifications(nList);
 
-      // Fire local Android notification for newly arrived unread job alerts
+      // Fire local Android notification ONLY for genuinely newly arrived unread circular alerts (never blast historical backlog on first seed)
       const unread = nList.filter((n) => !n.read_at);
       if (unread.length > 0) {
         const seenRaw = await AsyncStorage.getItem(SEEN_NOTIF_KEY);
+        const isFirstNotifSeed = !seenRaw;
         const seen = new Set<string>(seenRaw ? JSON.parse(seenRaw) : []);
-        const fresh = unread.filter((n) => !seen.has(n.id));
-        if (fresh.length > 0) {
+        const fresh = unread.filter((n) => !seen.has(n.id) && Boolean(n.job_url || n.source_url));
+        if (!isFirstNotifSeed && fresh.length > 0) {
           const bgMod = (NativeModules as any)?.JobMamaBg;
           for (const item of fresh.slice(0, 2)) {
             const jUrl = item.job_url || item.source_url || '';
             if (Platform.OS === 'android' && bgMod?.showStyledAlert) {
               await bgMod
                 .showStyledAlert(
-                  'আপনার যোগ্যতার অ্যালার্ট',
+                  'নতুন নিয়োগ বিজ্ঞপ্তি',
                   item.title,
                   item.body,
-                  'বিস্তারিত দেখুন',
-                  jUrl ? 'job' : 'notifications',
+                  'সার্কুলার দেখুন',
+                  'job',
                   jUrl
                 )
                 .catch(() => {});
@@ -836,9 +837,9 @@ function JobMamaShell() {
               }).catch(() => {});
             }
           }
-          fresh.forEach((n) => seen.add(n.id));
-          await AsyncStorage.setItem(SEEN_NOTIF_KEY, JSON.stringify([...seen].slice(-200)));
         }
+        unread.forEach((n) => seen.add(n.id));
+        await AsyncStorage.setItem(SEEN_NOTIF_KEY, JSON.stringify([...seen].slice(-500)));
       }
 
       if (setRes && 'settings' in setRes && setRes.settings) {
@@ -1316,7 +1317,7 @@ function JobMamaShell() {
     [allCircularGroups, selectedCircularGroupKey]
   );
 
-  // Reliable Profile-Match, Urgent Deadline & Recent Exam Question Paper PDF Notifications
+  // Strictly New-Circular-Only Notifications (Zero routine spam, zero first-launch backlog blast!)
   useEffect(() => {
     if (!token || needsSetup || evaluatedJobs.length === 0) return;
     if (notifSettings.channels?.browserPush === false && notifSettings.channels?.inApp === false) return;
@@ -1325,27 +1326,6 @@ function JobMamaShell() {
       try {
         await ensureAndroidNotifSetup(false);
 
-        // 1. Recent Recruitment Exam Question Paper & Solution PDF Notification
-        if (notifSettings.categories?.exam !== false) {
-          const seenExamRaw = await AsyncStorage.getItem(SEEN_EXAM_PDF_KEY);
-          const seenExams = new Set<string>(seenExamRaw ? JSON.parse(seenExamRaw) : []);
-          const unseenExam = RECENT_EXAM_PDF_CATALOG.find((p) => !seenExams.has(p.id));
-          if (unseenExam) {
-            seenExams.add(unseenExam.id);
-            await AsyncStorage.setItem(SEEN_EXAM_PDF_KEY, JSON.stringify([...seenExams]));
-            await pushSystemAndInboxAlert({
-              id: `exam_pdf_${unseenExam.id}`,
-              badge: 'সাম্প্রতিক পরীক্ষার প্রশ্ন PDF',
-              title: unseenExam.titleBn,
-              body: `${unseenExam.orgBn} — অ্যাপের ভেতরেই সম্পূর্ণ প্রশ্নপত্র ও ব্যাখ্যাসহ সমাধান PDF পড়ুন।`,
-              actionLabel: 'প্রশ্ন PDF খুলুন',
-              examPdfId: unseenExam.id,
-              category: 'exam_pdf',
-            });
-          }
-        }
-
-        // 2. Profile-Matched Job Circulars (Eligible first, then top Potential matches so users never miss out!)
         const activeMatches = evaluatedJobs.filter((x) => {
           if (x.match.status !== 'eligible' && x.match.status !== 'potential') return false;
           if (x.days !== null && x.days < 0) return false;
@@ -1364,6 +1344,14 @@ function JobMamaShell() {
         const seen = new Set<string>(raw ? JSON.parse(raw) : []);
         const isFirstSeed = seen.size === 0;
 
+        // On first seed, silently record all currently existing circulars so we NEVER spam old jobs!
+        if (isFirstSeed) {
+          evaluatedJobs.forEach((x) => seen.add(`post:${x.job.source_url}`));
+          allCircularGroups.forEach((g) => seen.add(`circ:${g.key}`));
+          await AsyncStorage.setItem(SEEN_MATCH_KEY, JSON.stringify([...seen].slice(-2500)));
+          return;
+        }
+
         const freshPosts = activeMatches.filter((x) => !seen.has(`post:${x.job.source_url}`));
         const allowedGroupKeys = new Set(
           activeMatches.map((x) => canonicalOrgKey(x.job.organization || x.job.org || ''))
@@ -1376,15 +1364,14 @@ function JobMamaShell() {
         );
 
         if (freshPosts.length === 0 && matchingGroups.length === 0) return;
-        const maxAlerts = isFirstSeed ? 1 : 2;
 
         if (alertMode === 'circular' || alertMode === 'both') {
-          for (const grp of matchingGroups.slice(0, maxAlerts)) {
+          for (const grp of matchingGroups.slice(0, 1)) {
             const dlNote = grp.deadline ? `  •  শেষ তারিখ: ${grp.deadline}` : '';
             const matchCount = grp.eligibleCount > 0 ? grp.eligibleCount : grp.items.length;
             await pushSystemAndInboxAlert({
               id: `circ_alert_${grp.key}`,
-              badge: 'সামগ্রিক নিয়োগ বিজ্ঞপ্তি',
+              badge: 'নতুন সামগ্রিক বিজ্ঞপ্তি',
               title: grp.headline,
               body: `মোট ${bnNum(grp.items.length, 'bn')}টি পদের মধ্যে ${bnNum(matchCount, 'bn')}টি পদ আপনার প্রোফাইলের সাথে সামঞ্জস্যপূর্ণ${dlNote}।`,
               actionLabel: 'সম্পূর্ণ সার্কুলার',
@@ -1395,7 +1382,7 @@ function JobMamaShell() {
         }
 
         if (alertMode === 'post' || alertMode === 'both') {
-          for (const item of freshPosts.slice(0, maxAlerts)) {
+          for (const item of freshPosts.slice(0, 1)) {
             const org = item.job.organization || item.job.org || 'নিয়োগ বিজ্ঞপ্তি';
             const reasonTxt =
               item.match.reasons?.[0] ||
@@ -1405,7 +1392,7 @@ function JobMamaShell() {
             const dlTxt = item.job.deadline ? `  •  শেষ তারিখ: ${item.job.deadline}` : '';
             await pushSystemAndInboxAlert({
               id: `post_alert_${item.job.source_url}`,
-              badge: item.match.status === 'eligible' ? 'যোগ্যতার চাকরি' : 'নতুন নিয়োগ বিজ্ঞপ্তি',
+              badge: item.match.status === 'eligible' ? 'নতুন যোগ্যতার চাকরি' : 'নতুন নিয়োগ বিজ্ঞপ্তি',
               title: item.job.title,
               body: `${org}  •  ${reasonTxt}${dlTxt}`,
               actionLabel: 'বিস্তারিত দেখুন',
@@ -1415,9 +1402,9 @@ function JobMamaShell() {
           }
         }
 
-        activeMatches.forEach((x) => seen.add(`post:${x.job.source_url}`));
-        matchingGroups.forEach((g) => seen.add(`circ:${g.key}`));
-        await AsyncStorage.setItem(SEEN_MATCH_KEY, JSON.stringify([...seen].slice(-1500)));
+        evaluatedJobs.forEach((x) => seen.add(`post:${x.job.source_url}`));
+        allCircularGroups.forEach((g) => seen.add(`circ:${g.key}`));
+        await AsyncStorage.setItem(SEEN_MATCH_KEY, JSON.stringify([...seen].slice(-2500)));
       } catch {
         /* ignore notification storage error */
       }

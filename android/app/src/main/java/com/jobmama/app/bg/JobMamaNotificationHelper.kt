@@ -213,45 +213,36 @@ object JobMamaNotificationHelper {
     }
 
     /**
-     * Schedules:
-     * 1) Periodic online circular sync via WorkManager (every 3 hours, survives app kill & reboot)
-     * 2) Periodic offline-capable daily reminder Worker (every 6 hours, ensures 2-3 helpful daily alerts even without opening app)
-     * 3) Daily Morning (09:00), Afternoon (14:30), and Evening (20:30) inexact repeating alarms
+     * Schedules ONLY periodic online circular source polling via WorkManager (survives app kill & reboot).
+     * Explicitly cancels all legacy daily digest workers and repeating alarms so the user is NEVER
+     * spammed throughout the day — notifications fire ONLY when a genuinely NEW circular is detected!
      */
     fun scheduleAllBackgroundTasks(context: Context) {
         ensureChannels(context)
+        cancelLegacyDailyAlarms(context)
         try {
             val wm = WorkManager.getInstance(context)
+
+            // Cancel legacy offline daily digest worker from older APK versions
+            wm.cancelUniqueWork(WORK_OFFLINE_DAILY_NAME)
 
             val netConstraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
-            val syncWork = PeriodicWorkRequestBuilder<JobMamaSyncWorker>(3, TimeUnit.HOURS)
+            val syncWork = PeriodicWorkRequestBuilder<JobMamaSyncWorker>(2, TimeUnit.HOURS)
                 .setConstraints(netConstraints)
-                .setInitialDelay(20, TimeUnit.MINUTES)
+                .setInitialDelay(15, TimeUnit.MINUTES)
                 .build()
 
             wm.enqueueUniquePeriodicWork(
                 WORK_SYNC_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 syncWork
-            )
-
-            val offlineDigestWork = PeriodicWorkRequestBuilder<JobMamaDailyDigestWorker>(6, TimeUnit.HOURS)
-                .setInitialDelay(90, TimeUnit.MINUTES)
-                .build()
-
-            wm.enqueueUniquePeriodicWork(
-                WORK_OFFLINE_DAILY_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
-                offlineDigestWork
             )
         } catch (_: Throwable) {
             // WorkManager safeguard
         }
-
-        scheduleDailySlotAlarms(context)
     }
 
     fun triggerImmediateBackgroundSync(context: Context) {
@@ -268,128 +259,31 @@ object JobMamaNotificationHelper {
         }
     }
 
-    fun scheduleDailySlotAlarms(context: Context) {
+    fun cancelLegacyDailyAlarms(context: Context) {
         try {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val slots = listOf(
-                Triple(9101, 9, 0),    // 09:00 AM — Morning circulars & newspaper
-                Triple(9102, 14, 30),  // 02:30 PM — Afternoon Live MCQ & Academy practice
-                Triple(9103, 20, 30)   // 08:30 PM — Evening deadline & recent exam PDF check
-            )
-            for ((reqCode, hour, minute) in slots) {
+            val flags = PendingIntent.FLAG_NO_CREATE or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+            for (reqCode in listOf(9101, 9102, 9103)) {
                 val intent = Intent(context, JobMamaDailyAlarmReceiver::class.java).apply {
                     putExtra("slotCode", reqCode)
                 }
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
-                val pi = PendingIntent.getBroadcast(context, reqCode, intent, flags)
-
-                val cal = Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, hour)
-                    set(Calendar.MINUTE, minute)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                    if (timeInMillis <= System.currentTimeMillis() + 30_000L) {
-                        add(Calendar.DAY_OF_YEAR, 1)
-                    }
+                val existing = PendingIntent.getBroadcast(context, reqCode, intent, flags)
+                if (existing != null) {
+                    am.cancel(existing)
+                    existing.cancel()
                 }
-                am.setInexactRepeating(
-                    AlarmManager.RTC_WAKEUP,
-                    cal.timeInMillis,
-                    AlarmManager.INTERVAL_DAY,
-                    pi
-                )
             }
         } catch (_: Throwable) {
             // AlarmManager safeguard
         }
     }
 
-    fun deliverScheduledDailyDigest(context: Context, slotCode: Int) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val cal = Calendar.getInstance()
-        val hour = cal.get(Calendar.HOUR_OF_DAY)
-        if (hour < 7 || hour >= 23) return
-
-        val dayKey = "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}-$slotCode"
-        if (prefs.getString("last_slot_fired_$slotCode", "") == dayKey) return
-        prefs.edit().putString("last_slot_fired_$slotCode", dayKey).apply()
-
-        val dayOfYear = cal.get(Calendar.DAY_OF_YEAR)
-        when (slotCode) {
-            9101 -> {
-                val titles = listOf(
-                    "আজকের নতুন চাকরির সার্কুলার ও দৈনিক পত্রিকা প্রস্তুত",
-                    "সরকারি ও ব্যাংক নিয়োগের নতুন বিজ্ঞপ্তি যুক্ত হয়েছে",
-                    "সকালের ক্যারিয়ার ব্রিফিং ও আজকের জাতীয় দৈনিক পত্রিকা"
-                )
-                val bodies = listOf(
-                    "আপনার শিক্ষাগত যোগ্যতার নতুন নিয়োগ বিজ্ঞপ্তি এবং আজকের ই-পেপার অ্যাপের ভেতরেই এইচডি পিডিএফে পড়ুন।",
-                    "নতুন প্রকাশিত মন্ত্রণালয়, অধিদপ্তর ও ব্যাংকের মূল পিডিএফ সার্কুলার যাচাই করে নিন।",
-                    "আজকের নতুন চাকরির তালিকা ও সাম্প্রতিক সাধারণ জ্ঞানের শিরোনাম দেখে দিন শুরু করুন।"
-                )
-                val i = dayOfYear % titles.size
-                showStyledNotification(
-                    context = context,
-                    notifId = 8101,
-                    categoryBadge = "সকালের নিয়োগ ব্রিফিং",
-                    cleanTitle = titles[i],
-                    cleanBody = bodies[i],
-                    actionLabel = "সার্কুলার দেখুন",
-                    targetType = "tab",
-                    targetValue = "jobs",
-                    highPriority = false
-                )
-            }
-            9102 -> {
-                val examIds = listOf(
-                    "bcs_46_prelim_pdf" to "৪৬তম বিসিএস প্রিলিমিনারি প্রশ্ন ও সমাধান PDF",
-                    "primary_teacher_recent_pdf" to "প্রাথমিক সহকারী শিক্ষক নিয়োগ প্রশ্ন ও সমাধান PDF",
-                    "ntrca_18_prelim_pdf" to "১৮তম এনটিআরসিএ শিক্ষক নিবন্ধন প্রশ্ন ও সমাধান PDF",
-                    "combined_9_bank_pdf" to "সমন্বিত ৯ ব্যাংক অফিসার নিয়োগ প্রশ্ন ও সমাধান PDF",
-                    "bb_ad_recent_pdf" to "বাংলাদেশ ব্যাংক AD নিয়োগ প্রশ্ন ও সমাধান PDF",
-                    "ministry_railway_recent_pdf" to "মন্ত্রণালয় ও রেলওয়ে নিয়োগ প্রশ্ন ও সমাধান PDF"
-                )
-                if (dayOfYear % 2 == 0) {
-                    val pick = examIds[(dayOfYear / 2) % examIds.size]
-                    showStyledNotification(
-                        context = context,
-                        notifId = 8102,
-                        categoryBadge = "সাম্প্রতিক পরীক্ষার প্রশ্ন PDF",
-                        cleanTitle = pick.second,
-                        cleanBody = "অনুষ্ঠিত পরীক্ষার প্রশ্নপত্র ও নির্ভুল ব্যাখ্যাসহ সমাধান অ্যাপের ভেতরে পিডিএফ আকারে পড়ে প্রস্তুতি যাচাই করুন।",
-                        actionLabel = "প্রশ্ন PDF খুলুন",
-                        targetType = "exam_pdf",
-                        targetValue = pick.first,
-                        highPriority = true
-                    )
-                } else {
-                    showStyledNotification(
-                        context = context,
-                        notifId = 8102,
-                        categoryBadge = "Live MCQ ও মেধাতালিকা",
-                        cleanTitle = "আজকের টপিকভিত্তিক Live MCQ পরীক্ষায় অংশ নিন",
-                        cleanBody = "১৫ মিনিটের একটি সংক্ষিপ্ত OMR মডেল টেস্ট দিয়ে আপনার বিষয়ের টপ স্কোরার মেধাতালিকায় নিজের অবস্থান দেখুন।",
-                        actionLabel = "পরীক্ষা শুরু করুন",
-                        targetType = "tab",
-                        targetValue = "practice",
-                        highPriority = false
-                    )
-                }
-            }
-            else -> {
-                showStyledNotification(
-                    context = context,
-                    notifId = 8103,
-                    categoryBadge = "ডেডলাইন ও একাডেমি রিমাইন্ডার",
-                    cleanTitle = "আসন্ন আবেদনের শেষ সময় ও প্রস্তুতির রিমাইন্ডার",
-                    cleanBody = "আগামী ৭ দিনে আবেদনের সময় শেষ হচ্ছে এমন গুরুত্বপূর্ণ সরকারি ও ব্যাংক সার্কুলারগুলো মিস না করতে একবার দেখে নিন।",
-                    actionLabel = "ডেডলাইন দেখুন",
-                    targetType = "tab",
-                    targetValue = "deadlines",
-                    highPriority = false
-                )
-            }
-        }
+    /**
+     * Legacy no-op kept only for binary compatibility with older broadcasts.
+     * Notifications now fire strictly when a brand-new circular is detected from the live source.
+     */
+    fun deliverScheduledDailyDigest(context: Context, @Suppress("UNUSED_PARAMETER") slotCode: Int) {
+        cancelLegacyDailyAlarms(context)
     }
 }

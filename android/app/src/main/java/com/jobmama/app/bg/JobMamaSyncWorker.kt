@@ -36,7 +36,7 @@ class JobMamaSyncWorker(
         val district = (prefs.getString("user_district", "") ?: "").trim().lowercase()
         val eduKeywords = (prefs.getString("user_edu_keywords", "") ?: "").trim().lowercase()
 
-        // 1. Check server-side personalized notifications first if logged in
+        // 1. Check server-side personalized new-circular notifications if logged in
         if (token.isNotBlank()) {
             try {
                 val notifJson = httpGet("${JobMamaNotificationHelper.API_BASE}/me/notifications", token)
@@ -44,33 +44,39 @@ class JobMamaSyncWorker(
                     val root = JSONObject(notifJson)
                     val arr = root.optJSONArray("notifications") ?: root.optJSONArray("items")
                     if (arr != null && arr.length() > 0) {
-                        val seenServer = loadSeenSet(prefs.getString("seen_server_notifs", "[]"))
+                        val seenRaw = prefs.getString("seen_server_notifs", null)
+                        val isFirstServerSeed = seenRaw.isNullOrBlank()
+                        val seenServer = loadSeenSet(seenRaw)
                         var fired = 0
                         for (i in 0 until arr.length()) {
                             val n = arr.optJSONObject(i) ?: continue
-                            if (!n.isNull("read_at") && n.optLong("read_at", 0L) > 0L) continue
                             val nid = n.optString("id", "")
                             if (nid.isBlank() || seenServer.contains(nid)) continue
                             seenServer.add(nid)
+                            // Never blast historical backlog on first seed
+                            if (isFirstServerSeed) continue
+                            if (!n.isNull("read_at") && n.optLong("read_at", 0L) > 0L) continue
+                            val jobUrl = n.optString("job_url", n.optString("source_url", ""))
+                            // Only fire for genuine circular/job alerts
+                            if (jobUrl.isBlank()) continue
                             if (fired < 2) {
-                                val title = n.optString("title", "নতুন নিয়োগ আপডেট")
+                                val title = n.optString("title", "নতুন নিয়োগ বিজ্ঞপ্তি")
                                 val body = n.optString("body", "বিস্তারিত দেখতে ট্যাপ করুন।")
-                                val jobUrl = n.optString("job_url", n.optString("source_url", ""))
                                 JobMamaNotificationHelper.showStyledNotification(
                                     context = applicationContext,
                                     notifId = 7200 + (nid.hashCode() and 0x7FF),
-                                    categoryBadge = "আপনার যোগ্যতার অ্যালার্ট",
+                                    categoryBadge = "নতুন নিয়োগ বিজ্ঞপ্তি",
                                     cleanTitle = title,
                                     cleanBody = body,
-                                    actionLabel = "বিস্তারিত দেখুন",
-                                    targetType = if (jobUrl.isNotBlank()) "job" else "notifications",
+                                    actionLabel = "সার্কুলার দেখুন",
+                                    targetType = "job",
                                     targetValue = jobUrl,
                                     highPriority = true
                                 )
                                 fired++
                             }
                         }
-                        prefs.edit().putString("seen_server_notifs", serializeSet(seenServer, 200)).apply()
+                        prefs.edit().putString("seen_server_notifs", serializeSet(seenServer, 500)).apply()
                         if (fired > 0) return Result.success()
                     }
                 }
@@ -79,7 +85,7 @@ class JobMamaSyncWorker(
             }
         }
 
-        // 2. Poll public /jobs endpoint (works even if user never logged in or app is closed!)
+        // 2. Poll public /jobs source endpoint — notify STRICTLY when a brand-new circular is detected!
         try {
             val jobsRaw = httpGet("${JobMamaNotificationHelper.API_BASE}/jobs", token.ifBlank { null })
                 ?: return Result.success()
@@ -96,14 +102,25 @@ class JobMamaSyncWorker(
             val seenUrls = loadSeenSet(prefs.getString("seen_bg_job_urls", "[]"))
             val isFirstSeed = seenUrls.isEmpty()
 
-            var bestMatchObj: JSONObject? = null
-            var bestScore = -1
+            // First seed: silently record ALL existing circulars without firing any notification
+            if (isFirstSeed) {
+                for (i in 0 until arr.length()) {
+                    val j = arr.optJSONObject(i) ?: continue
+                    val u = j.optString("source_url", j.optString("id", "")).trim()
+                    if (u.isNotBlank()) seenUrls.add(u)
+                }
+                prefs.edit().putString("seen_bg_job_urls", serializeSet(seenUrls, 2500)).apply()
+                return Result.success()
+            }
 
-            val scanCount = minOf(arr.length(), 140)
-            for (i in 0 until scanCount) {
+            val newlyDetected = mutableListOf<Pair<Int, JSONObject>>()
+            for (i in 0 until arr.length()) {
                 val j = arr.optJSONObject(i) ?: continue
-                val url = j.optString("source_url", j.optString("id", ""))
+                val url = j.optString("source_url", j.optString("id", "")).trim()
                 if (url.isBlank() || seenUrls.contains(url)) continue
+
+                // Mark EVERY scanned URL as seen so nothing can ever re-trigger!
+                seenUrls.add(url)
 
                 val title = j.optString("title", "")
                 val org = j.optString("organization", j.optString("org", ""))
@@ -127,49 +144,49 @@ class JobMamaSyncWorker(
                         }
                     }
                 }
-                if (score > bestScore) {
-                    bestScore = score
-                    bestMatchObj = j
-                }
+                newlyDetected.add(score to j)
             }
 
-            // Record scanned URLs so we never spam duplicates
-            for (i in 0 until minOf(arr.length(), 120)) {
-                val u = arr.optJSONObject(i)?.optString("source_url", "") ?: ""
-                if (u.isNotBlank()) seenUrls.add(u)
+            // Always persist full seen set (up to 2500 URLs)
+            prefs.edit().putString("seen_bg_job_urls", serializeSet(seenUrls, 2500)).apply()
+
+            // If NO new circular was detected from source, stay 100% silent!
+            if (newlyDetected.isEmpty()) return Result.success()
+
+            // Sort newly detected circulars by relevance and notify cleanly (max 1 concise card per batch)
+            newlyDetected.sortByDescending { it.first }
+            val (bestScore, bestMatchObj) = newlyDetected.first()
+            val extraCount = newlyDetected.size - 1
+
+            val title = bestMatchObj.optString("title", "নতুন নিয়োগ বিজ্ঞপ্তি")
+            val org = bestMatchObj.optString("organization", bestMatchObj.optString("org", "নিয়োগকারী সংস্থা"))
+            val deadline = bestMatchObj.optString("deadline", "")
+            val url = bestMatchObj.optString("source_url", bestMatchObj.optString("id", ""))
+            val vacancies = bestMatchObj.optString("vacancies", "")
+
+            val metaParts = mutableListOf<String>()
+            if (org.isNotBlank()) metaParts.add("প্রতিষ্ঠান: $org")
+            if (vacancies.isNotBlank() && vacancies != "null") metaParts.add("পদসংখ্যা: $vacancies")
+            if (deadline.isNotBlank() && deadline != "null") metaParts.add("শেষ তারিখ: $deadline")
+            if (extraCount > 0) metaParts.add("আরও $extraCount টি নতুন সার্কুলার")
+            val bodyText = if (metaParts.isNotEmpty()) {
+                metaParts.joinToString("  •  ") + "। মূল সার্কুলার দেখতে ট্যাপ করুন।"
+            } else {
+                "সোর্স থেকে নতুন নিয়োগ বিজ্ঞপ্তি প্রকাশিত হয়েছে। বিস্তারিত দেখতে ট্যাপ করুন।"
             }
-            prefs.edit().putString("seen_bg_job_urls", serializeSet(seenUrls, 600)).apply()
 
-            if (bestMatchObj != null && (!isFirstSeed || bestScore >= 4)) {
-                val title = bestMatchObj.optString("title", "নতুন নিয়োগ বিজ্ঞপ্তি")
-                val org = bestMatchObj.optString("organization", bestMatchObj.optString("org", "নিয়োগকারী সংস্থা"))
-                val deadline = bestMatchObj.optString("deadline", "")
-                val url = bestMatchObj.optString("source_url", "")
-                val vacancies = bestMatchObj.optString("vacancies", "")
-
-                val metaParts = mutableListOf<String>()
-                if (org.isNotBlank()) metaParts.add("প্রতিষ্ঠান: $org")
-                if (vacancies.isNotBlank() && vacancies != "null") metaParts.add("পদসংখ্যা: $vacancies")
-                if (deadline.isNotBlank() && deadline != "null") metaParts.add("আবেদনের শেষ তারিখ: $deadline")
-                val bodyText = if (metaParts.isNotEmpty()) {
-                    metaParts.joinToString("  •  ") + "। মূল পিডিএফ সার্কুলার দেখতে ট্যাপ করুন।"
-                } else {
-                    "নতুন প্রকাশিত নিয়োগ বিজ্ঞপ্তির বিস্তারিত ও মূল পিডিএফ সার্কুলার দেখতে ট্যাপ করুন।"
-                }
-
-                val badge = if (bestScore >= 5) "যোগ্যতার নতুন সার্কুলার" else "নতুন নিয়োগ বিজ্ঞপ্তি"
-                JobMamaNotificationHelper.showStyledNotification(
-                    context = applicationContext,
-                    notifId = 7500 + (url.hashCode() and 0x7FF),
-                    categoryBadge = badge,
-                    cleanTitle = title,
-                    cleanBody = bodyText,
-                    actionLabel = "সার্কুলার খুলুন",
-                    targetType = "job",
-                    targetValue = url,
-                    highPriority = true
-                )
-            }
+            val badge = if (bestScore >= 5) "নতুন যোগ্যতার সার্কুলার" else "নতুন সার্কুলার প্রকাশিত"
+            JobMamaNotificationHelper.showStyledNotification(
+                context = applicationContext,
+                notifId = 7500 + (url.hashCode() and 0x7FF),
+                categoryBadge = badge,
+                cleanTitle = title,
+                cleanBody = bodyText,
+                actionLabel = "সার্কুলার খুলুন",
+                targetType = "job",
+                targetValue = url,
+                highPriority = true
+            )
         } catch (_: Throwable) {
             return Result.retry()
         }
@@ -219,22 +236,15 @@ class JobMamaSyncWorker(
 }
 
 /**
- * Offline-safe fallback periodic worker so even devices with aggressive alarm batching
- * or no internet still deliver daily study / exam PDF / deadline notifications reliably.
+ * Legacy worker class kept only as a silent no-op so any already-queued jobs from older APK
+ * versions finish cleanly without sending routine daily digest spam.
  */
 class JobMamaDailyDigestWorker(
     appContext: Context,
     workerParams: WorkerParameters
 ) : Worker(appContext, workerParams) {
     override fun doWork(): Result {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val slot = when {
-            hour in 8..12 -> 9101
-            hour in 13..17 -> 9102
-            hour in 18..22 -> 9103
-            else -> return Result.success()
-        }
-        JobMamaNotificationHelper.deliverScheduledDailyDigest(applicationContext, slot)
+        JobMamaNotificationHelper.cancelLegacyDailyAlarms(applicationContext)
         return Result.success()
     }
 }
