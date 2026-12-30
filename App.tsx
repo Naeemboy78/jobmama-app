@@ -82,6 +82,7 @@ import { apiFetch, bnNum, getGreeting, todayDhakaIso } from './src/api';
 import { SmartDocumentViewerModal, type SmartDocTarget } from './src/SmartDocumentViewer';
 import { AdBanner, triggerGentleInterstitial } from './src/AdBanner';
 import { CreditsProvider, HeaderCreditPill } from './src/credits';
+import { AppUpdateBanner } from './src/AppUpdateBanner';
 import {
   AuthScreen,
   ProfileSetupScreen,
@@ -1842,6 +1843,9 @@ function JobMamaShell() {
           </View>
         </View>
       </View>
+
+      {/* Live Cloud Update & Announcement Bar (powered by jobmama.pages.dev/app-config.json) */}
+      <AppUpdateBanner theme={theme} lang={lang} />
 
       {/* Main Content Viewport (cinematic cross-fade between screens) */}
       <Reveal key={`${tab}-${subRoute ?? 'root'}`} style={{ flex: 1 }} distance={12} duration={420} scaleFrom={1}>

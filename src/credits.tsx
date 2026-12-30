@@ -14,18 +14,36 @@ import { Coins, Gift, PlayCircle, Sparkles, X } from 'lucide-react-native';
 import { bnNum } from './api';
 import { tr, type AppTheme, type Lang } from './theme';
 
-const CREDIT_STORE_KEY = 'jobmama-credits-v1';
+const CREDIT_STORE_KEY = 'jobmama-credits-v2';
+const REMOTE_CONFIG_URL = 'https://jobmama.pages.dev/app-config.json';
 
 export const CREDIT_COSTS = {
-  ACADEMY_CLASS: 3,
+  ACADEMY_CLASS: 4,
   MCQ_EXAM: 5,
   MOCK_VIVA: 5,
 } as const;
 
-const WELCOME_CREDITS = 30;
-const DAILY_FREE_BONUS = 20;
-const REWARD_AD_CREDITS = 20;
-const BACKUP_FREE_CREDITS = 10;
+export type RemoteCreditConfig = {
+  welcome: number;
+  dailyBonus: number;
+  academyClass: number;
+  mcqExam: number;
+  mockViva: number;
+  rewardAdAmount: number;
+  lowBalanceHint: number;
+};
+
+const DEFAULT_CREDIT_CONFIG: RemoteCreditConfig = {
+  welcome: 12,
+  dailyBonus: 10,
+  academyClass: 4,
+  mcqExam: 5,
+  mockViva: 5,
+  rewardAdAmount: 20,
+  lowBalanceHint: 5,
+};
+
+const BACKUP_FREE_CREDITS = 8;
 
 type PersistedCredits = {
   balance: number;
@@ -45,6 +63,7 @@ type PendingAction = {
 
 type CreditsContextValue = {
   credits: number;
+  config: RemoteCreditConfig;
   spendCredits: (
     amount: number,
     reasonLabel: string,
@@ -55,7 +74,8 @@ type CreditsContextValue = {
 };
 
 const CreditsContext = createContext<CreditsContextValue>({
-  credits: WELCOME_CREDITS,
+  credits: DEFAULT_CREDIT_CONFIG.welcome,
+  config: DEFAULT_CREDIT_CONFIG,
   spendCredits: (_amt, _reason, onSuccess) => onSuccess(),
   openWallet: () => {},
 });
@@ -70,7 +90,8 @@ export function useCredits(): CreditsContextValue {
 }
 
 export function HeaderCreditPill({ lang }: { lang: Lang }) {
-  const { credits, openWallet } = useCredits();
+  const { credits, config, openWallet } = useCredits();
+  const isLow = credits <= config.lowBalanceHint;
   return (
     <Pressable
       onPress={openWallet}
@@ -78,18 +99,18 @@ export function HeaderCreditPill({ lang }: { lang: Lang }) {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 4,
-        paddingHorizontal: 9,
+        paddingHorizontal: isLow ? 8 : 9,
         height: 33,
         borderRadius: 17,
-        backgroundColor: '#FEF3C7',
+        backgroundColor: isLow ? '#DBEAFE' : '#FEF3C7',
         borderWidth: 1,
-        borderColor: '#F59E0B',
+        borderColor: isLow ? '#2563EB' : '#F59E0B',
       }}
       hitSlop={4}
     >
-      <Coins size={14} color="#D97706" />
-      <Text style={{ color: '#92400E', fontSize: 12, fontWeight: '900' }}>
-        {bnNum(credits, lang)}
+      <Coins size={14} color={isLow ? '#1D4ED8' : '#D97706'} />
+      <Text style={{ color: isLow ? '#1E40AF' : '#92400E', fontSize: 11.5, fontWeight: '900' }}>
+        {isLow ? `${bnNum(credits, lang)} (+${bnNum(config.rewardAdAmount, lang)})` : bnNum(credits, lang)}
       </Text>
     </Pressable>
   );
@@ -104,8 +125,12 @@ export function CreditsProvider({
   lang: Lang;
   children: React.ReactNode;
 }) {
+  const [config, setConfig] = useState<RemoteCreditConfig>(DEFAULT_CREDIT_CONFIG);
+  const configRef = useRef<RemoteCreditConfig>(DEFAULT_CREDIT_CONFIG);
+  configRef.current = config;
+
   const [state, setState] = useState<PersistedCredits>({
-    balance: WELCOME_CREDITS,
+    balance: DEFAULT_CREDIT_CONFIG.welcome,
     lastBonusDate: todayIso(),
     lastBackupDate: '',
     unlockedDate: todayIso(),
@@ -127,53 +152,87 @@ export function CreditsProvider({
     void AsyncStorage.setItem(CREDIT_STORE_KEY, JSON.stringify(next)).catch(() => {});
   }, []);
 
-  // Load persisted balance & grant automatic +20 daily free bonus once per day
+  // Fetch live remote credit economy config (no APK update required to tune rates!)
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch(`${REMOTE_CONFIG_URL}?t=${Date.now()}`);
+        if (!res.ok) return;
+        const json = await res.json();
+        const c = json?.credits;
+        if (c && typeof c === 'object') {
+          const merged: RemoteCreditConfig = {
+            welcome: Number(c.welcome) || DEFAULT_CREDIT_CONFIG.welcome,
+            dailyBonus: Number(c.dailyBonus) || DEFAULT_CREDIT_CONFIG.dailyBonus,
+            academyClass: Number(c.academyClass) || DEFAULT_CREDIT_CONFIG.academyClass,
+            mcqExam: Number(c.mcqExam) || DEFAULT_CREDIT_CONFIG.mcqExam,
+            mockViva: Number(c.mockViva) || DEFAULT_CREDIT_CONFIG.mockViva,
+            rewardAdAmount: Number(c.rewardAdAmount) || DEFAULT_CREDIT_CONFIG.rewardAdAmount,
+            lowBalanceHint: Number(c.lowBalanceHint) || DEFAULT_CREDIT_CONFIG.lowBalanceHint,
+          };
+          configRef.current = merged;
+          setConfig(merged);
+        }
+      } catch {
+        /* offline fallback to defaults */
+      }
+    })();
+  }, []);
+
+  // Load persisted balance & grant automatic daily free bonus once per day
   useEffect(() => {
     void (async () => {
       try {
         const raw = await AsyncStorage.getItem(CREDIT_STORE_KEY);
         const today = todayIso();
+        const cfg = configRef.current;
         if (!raw) {
-          const initial: PersistedCredits = {
-            balance: WELCOME_CREDITS,
+          persist({
+            balance: cfg.welcome,
             lastBonusDate: today,
             lastBackupDate: '',
             unlockedDate: today,
             unlockedKeys: [],
             adsWatched: 0,
-          };
-          persist(initial);
+          });
           return;
         }
         const parsed = JSON.parse(raw) as Partial<PersistedCredits>;
-        let balance = typeof parsed.balance === 'number' && parsed.balance >= 0 ? parsed.balance : WELCOME_CREDITS;
+        let balance = typeof parsed.balance === 'number' && parsed.balance >= 0 ? parsed.balance : cfg.welcome;
         const lastBonusDate = typeof parsed.lastBonusDate === 'string' ? parsed.lastBonusDate : '';
         const lastBackupDate = typeof parsed.lastBackupDate === 'string' ? parsed.lastBackupDate : '';
         const unlockedKeys =
           parsed.unlockedDate === today && Array.isArray(parsed.unlockedKeys) ? parsed.unlockedKeys : [];
 
-        // Daily auto refill bonus (+20 free credits every new day!)
         if (lastBonusDate !== today) {
-          balance += DAILY_FREE_BONUS;
+          balance += cfg.dailyBonus;
         }
 
-        const next: PersistedCredits = {
+        persist({
           balance,
           lastBonusDate: today,
           lastBackupDate,
           unlockedDate: today,
           unlockedKeys,
           adsWatched: typeof parsed.adsWatched === 'number' ? parsed.adsWatched : 0,
-        };
-        persist(next);
+        });
       } catch {
         /* ignore */
       }
     })();
   }, [persist]);
 
+  const resolveEffectiveCost = useCallback((fallbackAmount: number, reasonLabel: string): number => {
+    const cfg = configRef.current;
+    if (reasonLabel.includes('একাডেমি')) return cfg.academyClass;
+    if (reasonLabel.includes('এমসিকিউ')) return cfg.mcqExam;
+    if (reasonLabel.includes('ভাইভা')) return cfg.mockViva;
+    return fallbackAmount;
+  }, []);
+
   const spendCredits = useCallback(
     (amount: number, reasonLabel: string, onSuccess: () => void, unlockKey?: string) => {
+      const effectiveCost = resolveEffectiveCost(amount, reasonLabel);
       const cur = stateRef.current;
       const today = todayIso();
       const activeUnlocked = cur.unlockedDate === today ? cur.unlockedKeys : [];
@@ -183,11 +242,11 @@ export function CreditsProvider({
         return;
       }
 
-      if (cur.balance >= amount) {
+      if (cur.balance >= effectiveCost) {
         const nextUnlocked = unlockKey ? [...activeUnlocked, unlockKey].slice(-200) : activeUnlocked;
         persist({
           ...cur,
-          balance: cur.balance - amount,
+          balance: cur.balance - effectiveCost,
           unlockedDate: today,
           unlockedKeys: nextUnlocked,
         });
@@ -195,13 +254,12 @@ export function CreditsProvider({
         return;
       }
 
-      // Not enough credits -> prompt user to watch a Rewarded Video Ad (+20 credits)
-      setPendingAction({ amount, reason: reasonLabel, unlockKey, onSuccess });
+      setPendingAction({ amount: effectiveCost, reason: reasonLabel, unlockKey, onSuccess });
       setStatusMsg('');
       setAdUnavailable(false);
       setModalOpen(true);
     },
-    [persist]
+    [persist, resolveEffectiveCost]
   );
 
   const openWallet = useCallback(() => {
@@ -264,7 +322,8 @@ export function CreditsProvider({
       if (Platform.OS === 'android' && bgMod?.showRewardedAd) {
         const res = await bgMod.showRewardedAd();
         if (res?.earned) {
-          const amt = typeof res.amount === 'number' && res.amount > 0 ? res.amount : REWARD_AD_CREDITS;
+          const cfgAmt = configRef.current.rewardAdAmount;
+          const amt = typeof res.amount === 'number' && res.amount > 0 ? Math.max(res.amount, cfgAmt) : cfgAmt;
           applyCreditsAndContinue(amt, true, false);
           return;
         }
@@ -275,8 +334,8 @@ export function CreditsProvider({
           setStatusMsg(
             tr(
               lang,
-              'সম্পূর্ণ ভিডিও অ্যাড দেখলে তবেই +২০ ক্রেডিট যোগ হবে।',
-              'Watch the full video ad to earn +20 credits.'
+              `সম্পূর্ণ ভিডিও অ্যাড দেখলে তবেই +${bnNum(configRef.current.rewardAdAmount, 'bn')} ক্রেডিট যোগ হবে।`,
+              `Watch the full video ad to earn +${configRef.current.rewardAdAmount} credits.`
             )
           );
         }
@@ -295,7 +354,7 @@ export function CreditsProvider({
   const canUseDailyBackup = state.lastBackupDate !== todayIso();
 
   return (
-    <CreditsContext.Provider value={{ credits: state.balance, spendCredits, openWallet }}>
+    <CreditsContext.Provider value={{ credits: state.balance, config, spendCredits, openWallet }}>
       {children}
 
       <Modal
@@ -344,20 +403,20 @@ export function CreditsProvider({
             <Text style={[st.sub, { color: theme.textSub }]}>
               {tr(
                 lang,
-                'কোনো টাকা লাগবে না! মাত্র ১টি ছোট ভিডিও অ্যাড দেখলেই সাথে সাথে +২০ ক্রেডিট রিস্টোর হয়ে যাবে। প্রতিদিন লগইনে ২০ ক্রেডিট ফ্রি পাবেন।',
-                '100% free! Watch one short video ad to instantly restore +20 credits. You also get +20 free daily credits.'
+                `কোনো টাকা লাগবে না! মাত্র ১টি ছোট ভিডিও অ্যাড দেখলেই সাথে সাথে +${bnNum(config.rewardAdAmount, 'bn')} ফ্রি ক্রেডিট পাবেন এবং সাথে সাথেই ক্লাস বা পরীক্ষা শুরু হয়ে যাবে।`,
+                `100% free! Watch one short video ad to instantly get +${config.rewardAdAmount} credits and continue seamlessly.`
               )}
             </Text>
 
             <View style={[st.rateCard, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
               <Text style={{ color: theme.textSub, fontSize: 12, fontWeight: '700' }}>
-                • একাডেমি ভিডিও ক্লাস: {bnNum(CREDIT_COSTS.ACADEMY_CLASS, 'bn')} ক্রেডিট (একবার আনলক করলে সারাদিন ফ্রি)
+                • একাডেমি ভিডিও ক্লাস: {bnNum(config.academyClass, 'bn')} ক্রেডিট (একবার আনলক করলে সারাদিন ফ্রি)
               </Text>
               <Text style={{ color: theme.textSub, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
-                • Live OMR এমসিকিউ এক্সাম: {bnNum(CREDIT_COSTS.MCQ_EXAM, 'bn')} ক্রেডিট
+                • Live OMR এমসিকিউ এক্সাম: {bnNum(config.mcqExam, 'bn')} ক্রেডিট
               </Text>
               <Text style={{ color: theme.textSub, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
-                • AI ভয়েস মক ভাইভা: {bnNum(CREDIT_COSTS.MOCK_VIVA, 'bn')} ক্রেডিট
+                • AI ভয়েস মক ভাইভা: {bnNum(config.mockViva, 'bn')} ক্রেডিট
               </Text>
             </View>
 
@@ -380,7 +439,11 @@ export function CreditsProvider({
               <Text style={st.watchBtnText}>
                 {adBusy
                   ? tr(lang, 'ভিডিও অ্যাড লোড হচ্ছে…', 'Loading video ad…')
-                  : tr(lang, 'ভিডিও অ্যাড দেখে +২০ ক্রেডিট নিন', 'Watch Video Ad for +20 Credits')}
+                  : tr(
+                      lang,
+                      `ভিডিও অ্যাড দেখে +${bnNum(config.rewardAdAmount, 'bn')} ক্রেডিট নিন`,
+                      `Watch Video Ad for +${config.rewardAdAmount} Credits`
+                    )}
               </Text>
             </Pressable>
 
@@ -391,7 +454,7 @@ export function CreditsProvider({
               >
                 <Gift size={16} color={theme.success} />
                 <Text style={{ color: theme.success, fontSize: 12.5, fontWeight: '800' }}>
-                  {tr(lang, 'অ্যাড লোড হয়নি? দৈনিক ফ্রি +১০ ক্রেডিট নিন', 'Ad unavailable? Claim +10 daily backup credits')}
+                  {tr(lang, `অ্যাড লোড হয়নি? দৈনিক ফ্রি +${bnNum(BACKUP_FREE_CREDITS, 'bn')} ক্রেডিট নিন`, `Ad unavailable? Claim +${BACKUP_FREE_CREDITS} daily backup credits`)}
                 </Text>
               </Pressable>
             )}
@@ -399,7 +462,7 @@ export function CreditsProvider({
             <View style={st.footerNote}>
               <Sparkles size={13} color={theme.textMuted} />
               <Text style={{ color: theme.textMuted, fontSize: 11.2, fontWeight: '600' }}>
-                {tr(lang, 'চাকরির সার্কুলার, নোটিফিকেশন ও পত্রিকা সবসময় সম্পূর্ণ ফ্রি', 'Job circulars, alerts & newspapers are always 100% free')}
+                {tr(lang, 'চাকরির সার্কুলার, নোটিফিকেশন, PDF ও পত্রিকা সবসময় সম্পূর্ণ ফ্রি', 'Job circulars, alerts, PDFs & newspapers are always 100% free')}
               </Text>
             </View>
           </View>
