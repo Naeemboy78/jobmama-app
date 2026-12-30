@@ -60,6 +60,7 @@ import {
   ShimmerSweep,
 } from './motion';
 import { tr, type AppTheme, type Lang } from './theme';
+import { CREDIT_COSTS, useCredits } from './credits';
 import {
   MEGA_SUBJECTS,
   RECENT_EXAM_PDF_CATALOG,
@@ -486,24 +487,28 @@ export function QuizScreen({
     setMegaBookmarked((prev) => ({ ...prev, [qid]: !prev[qid] }));
   };
 
+  const { spendCredits } = useCredits();
+
   const launchCustomMegaExam = () => {
-    const items = sampleMegaMcqs({
-      subjectId: megaSubject,
-      topicIds: megaSelectedTopics.length > 0 ? megaSelectedTopics : undefined,
-      onlyPastYear: megaOnlyPyq,
-      count: parsedMegaCount,
-      sessionSeed: Date.now() + Math.floor(Math.random() * 99999),
+    spendCredits(CREDIT_COSTS.MCQ_EXAM, 'Live OMR এমসিকিউ এক্সাম', () => {
+      const items = sampleMegaMcqs({
+        subjectId: megaSubject,
+        topicIds: megaSelectedTopics.length > 0 ? megaSelectedTopics : undefined,
+        onlyPastYear: megaOnlyPyq,
+        count: parsedMegaCount,
+        sessionSeed: Date.now() + Math.floor(Math.random() * 99999),
+      });
+      setMegaItems(items);
+      setMegaAns({});
+      setMegaBookmarked({});
+      setMegaLiveFilter('all');
+      setMegaFocusIndex(null);
+      setMegaSubmitted(false);
+      setMegaReviewFilter('all');
+      setMegaElapsedSec(0);
+      setMegaDurationSec(parsedMegaMinutes * 60);
+      setMegaExamActive(true);
     });
-    setMegaItems(items);
-    setMegaAns({});
-    setMegaBookmarked({});
-    setMegaLiveFilter('all');
-    setMegaFocusIndex(null);
-    setMegaSubmitted(false);
-    setMegaReviewFilter('all');
-    setMegaElapsedSec(0);
-    setMegaDurationSec(parsedMegaMinutes * 60);
-    setMegaExamActive(true);
   };
 
   const finalizeMegaSubmission = useCallback(
@@ -2659,29 +2664,35 @@ export function MentorScreen({
     setVivaAudioUrl(url);
   };
 
-  const startViva = async () => {
-    if (Platform.OS === 'android') {
-      await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO).catch(() => {});
-    }
-    setVivaBusy(true);
-    try {
-      const out = await apiFetch<any>('/engagement/mock-viva/start', token, {
-        method: 'POST',
-        body: JSON.stringify({
-          trackKey: vivaTrack,
-          subjectKey: vivaSubject,
-          voiceName: voiceChoice === 'auto' ? '' : voiceChoice,
-        }),
-      });
-      if (out.ok) {
-        setVivaSession(out);
-        if (out.questionBn) playBoardTts(out.questionBn, out.boardVoice || 'Charon', out.boardEmotion || 'strict');
-      }
-    } catch (e) {
-      Alert.alert('AI Mock Viva', e instanceof Error ? e.message : 'Could not start viva');
-    } finally {
-      setVivaBusy(false);
-    }
+  const { spendCredits: spendVivaCredits } = useCredits();
+
+  const startViva = () => {
+    spendVivaCredits(CREDIT_COSTS.MOCK_VIVA, 'AI ভয়েস মক ভাইভা', () => {
+      void (async () => {
+        if (Platform.OS === 'android') {
+          await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO).catch(() => {});
+        }
+        setVivaBusy(true);
+        try {
+          const out = await apiFetch<any>('/engagement/mock-viva/start', token, {
+            method: 'POST',
+            body: JSON.stringify({
+              trackKey: vivaTrack,
+              subjectKey: vivaSubject,
+              voiceName: voiceChoice === 'auto' ? '' : voiceChoice,
+            }),
+          });
+          if (out.ok) {
+            setVivaSession(out);
+            if (out.questionBn) playBoardTts(out.questionBn, out.boardVoice || 'Charon', out.boardEmotion || 'strict');
+          }
+        } catch (e) {
+          Alert.alert('AI Mock Viva', e instanceof Error ? e.message : 'Could not start viva');
+        } finally {
+          setVivaBusy(false);
+        }
+      })();
+    });
   };
 
   const applyVivaResponse = (out: any) => {

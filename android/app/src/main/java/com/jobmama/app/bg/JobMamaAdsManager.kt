@@ -19,11 +19,14 @@ import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+import com.google.android.gms.ads.rewarded.RewardedAd
+import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import java.util.concurrent.atomic.AtomicBoolean
 
 object JobMamaAdsManager {
     const val BANNER_UNIT_ID = "ca-app-pub-3629948899259992/9198336034"
     const val INTERSTITIAL_UNIT_ID = "ca-app-pub-3629948899259992/5599727170"
+    const val REWARDED_UNIT_ID = "ca-app-pub-3629948899259992/1643279641"
 
     // User-friendly cooldown: at most 1 interstitial every 3 minutes
     private const val INTERSTITIAL_COOLDOWN_MS = 180_000L
@@ -38,6 +41,12 @@ object JobMamaAdsManager {
     private var loadingInterstitial = false
 
     @Volatile
+    private var rewardedAd: RewardedAd? = null
+
+    @Volatile
+    private var loadingRewarded = false
+
+    @Volatile
     private var lastShownAtMs = 0L
 
     fun initialize(context: Context) {
@@ -47,9 +56,117 @@ object JobMamaAdsManager {
             try {
                 MobileAds.initialize(appCtx) {
                     preloadInterstitial(appCtx)
+                    preloadRewarded(appCtx)
                 }
             } catch (_: Throwable) {
                 initialized.set(false)
+            }
+        }
+    }
+
+    fun preloadRewarded(context: Context) {
+        val appCtx = context.applicationContext
+        if (rewardedAd != null || loadingRewarded) return
+        loadingRewarded = true
+        mainHandler.post {
+            try {
+                RewardedAd.load(
+                    appCtx,
+                    REWARDED_UNIT_ID,
+                    AdRequest.Builder().build(),
+                    object : RewardedAdLoadCallback() {
+                        override fun onAdLoaded(ad: RewardedAd) {
+                            loadingRewarded = false
+                            rewardedAd = ad
+                        }
+
+                        override fun onAdFailedToLoad(err: LoadAdError) {
+                            loadingRewarded = false
+                            rewardedAd = null
+                        }
+                    }
+                )
+            } catch (_: Throwable) {
+                loadingRewarded = false
+            }
+        }
+    }
+
+    fun showRewardedAd(
+        activity: Activity?,
+        callback: (earned: Boolean, amount: Int, errorMessage: String?) -> Unit
+    ) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            callback(false, 0, "অ্যাক্টিভিটি পাওয়া যায়নি।")
+            return
+        }
+        val appCtx = activity.applicationContext
+        val done = AtomicBoolean(false)
+        fun finish(earned: Boolean, amount: Int, err: String?) {
+            if (done.compareAndSet(false, true)) {
+                callback(earned, amount, err)
+            }
+        }
+
+        fun present(ad: RewardedAd) {
+            var earnedReward = false
+            var earnedAmount = 20
+            ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdDismissedFullScreenContent() {
+                    preloadRewarded(appCtx)
+                    finish(earnedReward, if (earnedReward) earnedAmount else 0, null)
+                }
+
+                override fun onAdFailedToShowFullScreenContent(err: AdError) {
+                    preloadRewarded(appCtx)
+                    finish(false, 0, err.message)
+                }
+            }
+            try {
+                ad.show(activity) { rewardItem ->
+                    earnedReward = true
+                    earnedAmount = if (rewardItem.amount > 0) rewardItem.amount else 20
+                }
+            } catch (t: Throwable) {
+                preloadRewarded(appCtx)
+                finish(false, 0, t.message)
+            }
+        }
+
+        mainHandler.post {
+            val cached = rewardedAd
+            if (cached != null) {
+                rewardedAd = null
+                present(cached)
+                return@post
+            }
+
+            // Load on-demand with clean timeout safeguard
+            mainHandler.postDelayed({
+                finish(false, 0, "এই মুহূর্তে ভিডিও অ্যাড লোড হয়নি। একটু পর আবার চেষ্টা করুন।")
+            }, 12_000L)
+
+            try {
+                RewardedAd.load(
+                    appCtx,
+                    REWARDED_UNIT_ID,
+                    AdRequest.Builder().build(),
+                    object : RewardedAdLoadCallback() {
+                        override fun onAdLoaded(ad: RewardedAd) {
+                            if (done.get()) {
+                                rewardedAd = ad
+                                return
+                            }
+                            present(ad)
+                        }
+
+                        override fun onAdFailedToLoad(err: LoadAdError) {
+                            finish(false, 0, "এই মুহূর্তে নতুন ভিডিও অ্যাড পাওয়া যায়নি।")
+                        }
+                    }
+                )
+            } catch (t: Throwable) {
+                finish(false, 0, t.message)
             }
         }
     }

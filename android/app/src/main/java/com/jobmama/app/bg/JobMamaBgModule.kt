@@ -155,6 +155,27 @@ class JobMamaBgModule(private val reactCtx: ReactApplicationContext) :
             promise.resolve(false)
         }
     }
+
+    @ReactMethod
+    fun showRewardedAd(promise: Promise) {
+        try {
+            JobMamaAdsManager.showRewardedAd(reactCtx.currentActivity) { earned, amount, err ->
+                val map = Arguments.createMap().apply {
+                    putBoolean("earned", earned)
+                    putInt("amount", amount)
+                    if (!err.isNullOrBlank()) putString("error", err)
+                }
+                promise.resolve(map)
+            }
+        } catch (t: Throwable) {
+            val map = Arguments.createMap().apply {
+                putBoolean("earned", false)
+                putInt("amount", 0)
+                putString("error", t.message ?: "অ্যাড চালু করা যায়নি।")
+            }
+            promise.resolve(map)
+        }
+    }
 }
 
 class JobMamaBgPackage : ReactPackage {

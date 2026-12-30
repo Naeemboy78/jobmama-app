@@ -81,6 +81,7 @@ import { RECENT_EXAM_PDF_CATALOG, materializeRecentExamPdf } from '../src/mcqMeg
 import { apiFetch, bnNum, getGreeting, todayDhakaIso } from './src/api';
 import { SmartDocumentViewerModal, type SmartDocTarget } from './src/SmartDocumentViewer';
 import { AdBanner, triggerGentleInterstitial } from './src/AdBanner';
+import { CreditsProvider, HeaderCreditPill } from './src/credits';
 import {
   AuthScreen,
   ProfileSetupScreen,
@@ -1774,6 +1775,7 @@ function JobMamaShell() {
   };
 
   return (
+    <CreditsProvider theme={theme} lang={lang}>
     <View style={[styles.root, { backgroundColor: theme.bg }]}>
       <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={theme.card} translucent={false} />
 
@@ -1810,6 +1812,7 @@ function JobMamaShell() {
           )}
 
           <View style={styles.headerRight}>
+            <HeaderCreditPill lang={lang} />
             <Pressable
               onPress={() => setSubRoute('পত্রিকা')}
               style={[styles.iconBtn, { backgroundColor: theme.chipBg }]}
@@ -4800,6 +4803,7 @@ function JobMamaShell() {
         </View>
       </Modal>
     </View>
+    </CreditsProvider>
   );
 }
 

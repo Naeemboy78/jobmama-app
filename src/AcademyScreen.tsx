@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { apiFetch, bnNum } from './api';
+import { CREDIT_COSTS, useCredits } from './credits';
 import { youtubeEmbedHtml } from './mediaHtml';
 import { PressScale } from './motion';
 import { tr, type AppTheme, type Lang } from './theme';
@@ -106,6 +107,7 @@ export function AcademyScreen({
   onAskMentor?: (prompt: string) => void;
 }) {
   const playerWebRef = useRef<any>(null);
+  const { spendCredits } = useCredits();
 
   const [exams, setExams] = useState<Exam[]>([]);
   const [examId, setExamId] = useState('exam_bcs');
@@ -394,36 +396,45 @@ export function AcademyScreen({
   );
 
   const openTopic = useCallback(
-    async (topic: Node) => {
-      setActiveTopic(topic);
-      setVideos([]);
-      setPlayingMaterial(null);
-      setActiveVideoId('');
-      setPlaybackErr('');
-      setNotesOpen(false);
-      setLoadingLesson(true);
-      try {
-        const res = await Promise.race([
-          apiFetch<{ items?: Material[] }>(
-            `/academy/library?mode=lesson&exam_id=${encodeURIComponent(examId)}&nodes=${encodeURIComponent(topic.node_id)}&member=1`,
-            token
-          ),
-          new Promise<{ items?: Material[] }>((_, reject) =>
-            setTimeout(() => reject(new Error('timeout')), 15000)
-          ),
-        ]);
-        const vids = (res.items || []).filter((m) => m.kind === 'video');
-        setVideos(vids);
-        if (vids[0]) {
-          await resolveAndPlay(vids[0]);
-        }
-      } catch {
-        setVideos([]);
-      } finally {
-        setLoadingLesson(false);
-      }
+    (topic: Node) => {
+      spendCredits(
+        CREDIT_COSTS.ACADEMY_CLASS,
+        'একাডেমি ভিডিও ক্লাস',
+        () => {
+          void (async () => {
+            setActiveTopic(topic);
+            setVideos([]);
+            setPlayingMaterial(null);
+            setActiveVideoId('');
+            setPlaybackErr('');
+            setNotesOpen(false);
+            setLoadingLesson(true);
+            try {
+              const res = await Promise.race([
+                apiFetch<{ items?: Material[] }>(
+                  `/academy/library?mode=lesson&exam_id=${encodeURIComponent(examId)}&nodes=${encodeURIComponent(topic.node_id)}&member=1`,
+                  token
+                ),
+                new Promise<{ items?: Material[] }>((_, reject) =>
+                  setTimeout(() => reject(new Error('timeout')), 15000)
+                ),
+              ]);
+              const vids = (res.items || []).filter((m) => m.kind === 'video');
+              setVideos(vids);
+              if (vids[0]) {
+                await resolveAndPlay(vids[0]);
+              }
+            } catch {
+              setVideos([]);
+            } finally {
+              setLoadingLesson(false);
+            }
+          })();
+        },
+        `academy:${topic.node_id}`
+      );
     },
-    [examId, token, resolveAndPlay]
+    [examId, token, resolveAndPlay, spendCredits]
   );
 
   const toggleDone = async (nodeId: string) => {
