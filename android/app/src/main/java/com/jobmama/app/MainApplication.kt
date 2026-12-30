@@ -11,6 +11,7 @@ import com.facebook.react.ReactHost
 import com.facebook.react.common.ReleaseLevel
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint
 
+import com.jobmama.app.bg.JobMamaAdsManager
 import com.jobmama.app.bg.JobMamaBgPackage
 import com.jobmama.app.bg.JobMamaNotificationHelper
 
@@ -39,6 +40,7 @@ class MainApplication : Application(), ReactApplication {
     loadReactNative(this)
     ApplicationLifecycleDispatcher.onApplicationCreate(this)
     JobMamaNotificationHelper.scheduleAllBackgroundTasks(this)
+    JobMamaAdsManager.initialize(this)
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

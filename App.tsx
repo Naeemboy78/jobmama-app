@@ -80,6 +80,7 @@ import { GENERAL_EDUCATION_LEVELS } from '../src/qualificationCatalog';
 import { RECENT_EXAM_PDF_CATALOG, materializeRecentExamPdf } from '../src/mcqMegaBank';
 import { apiFetch, bnNum, getGreeting, todayDhakaIso } from './src/api';
 import { SmartDocumentViewerModal, type SmartDocTarget } from './src/SmartDocumentViewer';
+import { AdBanner, triggerGentleInterstitial } from './src/AdBanner';
 import {
   AuthScreen,
   ProfileSetupScreen,
@@ -3561,6 +3562,11 @@ function JobMamaShell() {
         )}
       </Reveal>
 
+      {/* Clean Non-Intrusive Google AdMob Banner above Bottom Nav (auto-hidden when typing or watching Reels) */}
+      {kbHeight === 0 && subRoute !== 'রিলস' && (
+        <AdBanner backgroundColor={theme.card} />
+      )}
+
       {/* Spacious, Clean 5-Tab Bottom Navigation Bar (Auto-hidden while typing so keyboard never cramps screen) */}
       {kbHeight === 0 && (
       <View
@@ -4220,6 +4226,7 @@ function JobMamaShell() {
         onClose={() => {
           setActiveExamPdfDoc(null);
           setCircularUrl(null);
+          triggerGentleInterstitial();
         }}
       />
 

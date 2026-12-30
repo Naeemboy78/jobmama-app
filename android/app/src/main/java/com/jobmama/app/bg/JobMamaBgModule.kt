@@ -145,6 +145,16 @@ class JobMamaBgModule(private val reactCtx: ReactApplicationContext) :
             promise.resolve(false)
         }
     }
+
+    @ReactMethod
+    fun showInterstitialIfReady(promise: Promise) {
+        try {
+            val shown = JobMamaAdsManager.showInterstitialIfReady(reactCtx.currentActivity)
+            promise.resolve(shown)
+        } catch (_: Throwable) {
+            promise.resolve(false)
+        }
+    }
 }
 
 class JobMamaBgPackage : ReactPackage {
@@ -153,6 +163,6 @@ class JobMamaBgPackage : ReactPackage {
     }
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> {
-        return emptyList()
+        return listOf(JobMamaBannerViewManager())
     }
 }
